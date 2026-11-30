@@ -18,6 +18,7 @@ import {
 } from "./supabase.js";
 import { STATUS_CONVIDADO } from "./config.js";
 import { multiSelects, valoresDe, casa } from "./multiselect.js";
+import { montarFiltrosCampos, limparControlesCampos, passaNosCampos, camposFiltrando } from "./filtros-campos.js";
 import { montarObservacoes } from "./observacoes.js";
 import { eventoNome, eventoId } from "./evento.js";
 import { imprimirCracha, imprimirCrachas } from "./cracha.js";
@@ -149,6 +150,7 @@ const FILTROS_MULTI = ["situacao", "tipo", "pagamento", "categoria", "etapa", "r
 const filtrosVazio = () => ({
   busca: "", campo: "", situacao: [], tipo: [], pagamento: [], dataDe: "", dataAte: "",
   categoria: [], etapa: [], atividade: "", presAtv: "", presenca: "", responsavel: [], prazo: [],
+  faturamento: [], extras: {},   // filtros dos campos personalizados (filtros-campos.js)
 });
 const filtros = filtrosVazio();
 const IDS_MULTI = ["f-situacao", "f-tipo", "f-responsavel", "f-pagamento", "f-categoria", "f-etapa", "f-prazo"];
@@ -273,6 +275,7 @@ async function carregar() {
     el("carregando").hidden = true;
     el("conteudo-part").hidden = false;
     multiSelects(IDS_MULTI);
+    montarFiltrosDeCampos();
     ligarEventos();
     render();
   } catch (e) {
@@ -326,6 +329,7 @@ function ligarEventos() {
     Object.assign(filtros, filtrosVazio());
     ["f-busca", "f-campo", "f-situacao", "f-tipo", "f-responsavel", "f-pagamento", "f-data-de", "f-data-ate",
      "f-categoria", "f-etapa", "f-atividade", "f-pres-atv", "f-presenca", "f-prazo"].forEach((id) => (el(id).value = ""));  // nos de seleção múltipla, "" limpa as marcações
+    limparControlesCampos(el("filtros-campos"));
     pagina = 1;
     render();
   };
@@ -435,6 +439,11 @@ function renderCabecalho() {
   };
 }
 
+// filtros de faturamento e dos campos criados por você (montados a partir do cadastro de campos)
+function montarFiltrosDeCampos() {
+  montarFiltrosCampos(el("filtros-campos"), participantes, camposPersonalizados, filtros, () => { pagina = 1; render(); });
+}
+
 /* ---- render ---- */
 function render() {
   const lista = vista === "lista";
@@ -448,7 +457,7 @@ function render() {
 function filtrosAtivos() {
   return ["busca", "campo", "situacao", "tipo", "responsavel", "pagamento", "dataDe", "dataAte",
     "categoria", "etapa", "atividade", "presAtv", "presenca", "prazo"].some((k) =>
-    FILTROS_MULTI.includes(k) ? filtros[k].length : filtros[k]);
+    FILTROS_MULTI.includes(k) ? filtros[k].length : filtros[k]) || camposFiltrando(filtros);
 }
 
 function filtrarLista(incluirDesativados = false) {
@@ -472,6 +481,7 @@ function filtrarLista(incluirDesativados = false) {
       if (filtros.presAtv === "sim" && !dentro) return false;
       if (filtros.presAtv === "nao" && dentro) return false;
     }
+    if (!passaNosCampos(p, filtros, camposPersonalizados)) return false;
     if (diaDe && new Date(p.created_at) < diaDe) return false;
     if (diaAte && new Date(p.created_at) > diaAte) return false;
     if (filtros.busca) {
@@ -1435,6 +1445,7 @@ async function recarregar() {
   TIPOS = tiposDisponiveis(grupos);
   participantes = await listParticipantes();
   movs = await listUltimasMovimentacoes("participante");
+  montarFiltrosDeCampos();
   render();
 }
 

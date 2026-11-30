@@ -4,7 +4,7 @@
 // Faturamento = soma do preço do tipo de ingresso (texto livre) × inscritos.
 // Tudo client-side, sem lib de gráfico.
 // =============================================================================
-import { iniciarPagina, esc, formatarData, normalizarFaturamento } from "./ui.js";
+import { iniciarPagina, esc, formatarData, normalizarFaturamento, ordenarFaixas } from "./ui.js";
 import { listParticipantes, listTiposIngresso, listCamposPersonalizados } from "./supabase.js";
 
 const _iniciando = iniciarPagina("painel-evento");
@@ -95,22 +95,6 @@ try {
 } catch {}
 
 const SEM_FAT = "Não informado";
-// ordena as faixas pelo menor valor citado ("50 mil – 150 mil/mês" < "150 mil – 500 mil/mês" < "Acima de 1 milhão");
-// "Não informado" sempre por último
-function valorFaixa(txt) {
-  const s = String(txt).toLowerCase().replace(/\./g, "").replace(",", ".");
-  const m = s.match(/(\d+(?:\.\d+)?)\s*(milh[õo]es|milh[ãa]o|mi\b|mil|k\b)?/);
-  if (!m) return Infinity;
-  let n = parseFloat(m[1]);
-  const u = m[2] || "";
-  if (/^milh/.test(u) || u === "mi") n *= 1_000_000; else if (u === "mil" || u === "k") n *= 1000;
-  // "Até X" fica antes das faixas que começam em X; "Acima de X" depois
-  if (/^\s*(at[eé]|menos|abaixo)/.test(s)) n -= 0.5;
-  if (/^\s*(acima|mais|maior)/.test(s)) n += 0.5;
-  return n;
-}
-const ordenarFaixas = (a, b) =>
-  (a === SEM_FAT) - (b === SEM_FAT) || valorFaixa(a) - valorFaixa(b) || a.localeCompare(b, "pt-BR", { numeric: true });
 const tipoDe = (p) => (p.tipo || "").trim() || "—";
 const faixaDe = (p) => normalizarFaturamento(p.faturamento) || SEM_FAT;
 

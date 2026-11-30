@@ -295,6 +295,23 @@ export function normalizarFaturamento(v) {
   return s ? s.replace(/\s*[-–—]\s*/g, " – ") : "";
 }
 
+// ordena faixas de faturamento pelo menor valor citado ("50 mil – 150 mil/mês" < "150 mil – 500 mil/mês" <
+// "Acima de 1 milhão"); "Não informado" sempre por último
+function valorFaixa(txt) {
+  const s = String(txt).toLowerCase().replace(/\./g, "").replace(",", ".");
+  const m = s.match(/(\d+(?:\.\d+)?)\s*(milh[õo]es|milh[ãa]o|mi\b|mil|k\b)?/);
+  if (!m) return Infinity;
+  let n = parseFloat(m[1]);
+  const u = m[2] || "";
+  if (/^milh/.test(u) || u === "mi") n *= 1_000_000; else if (u === "mil" || u === "k") n *= 1000;
+  // "Até X" fica antes das faixas que começam em X; "Acima de X" depois
+  if (/^\s*(at[eé]|menos|abaixo)/.test(s)) n -= 0.5;
+  if (/^\s*(acima|mais|maior)/.test(s)) n += 0.5;
+  return n;
+}
+export const ordenarFaixas = (a, b) =>
+  (a === "Não informado") - (b === "Não informado") || valorFaixa(a) - valorFaixa(b) || a.localeCompare(b, "pt-BR", { numeric: true });
+
 export function slugify(s) {
   return String(s || "")
     .normalize("NFD").replace(/[̀-ͯ]/g, "")
