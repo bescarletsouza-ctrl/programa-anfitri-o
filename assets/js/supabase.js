@@ -722,14 +722,25 @@ export async function remover(tabela, id) {
   return ok(await supabase.from(tabela).delete().eq("id", id).select());
 }
 
+// A lista de ids vai no endereço do pedido: com centenas marcados de uma vez ele fica grande demais e o servidor
+// recusa. Por isso vai em partes.
+const IDS_POR_PEDIDO = 150;
+async function porPartes(ids, pedido) {
+  let tudo = [];
+  for (let i = 0; i < ids.length; i += IDS_POR_PEDIDO) {
+    tudo = tudo.concat(ok(await pedido(ids.slice(i, i + IDS_POR_PEDIDO))) || []);
+  }
+  return tudo;
+}
+
 export async function atualizarEmLote(tabela, ids, patch) {
   if (!ids?.length) return [];
-  return ok(await supabase.from(tabela).update(patch).in("id", ids).select());
+  return porPartes(ids, (parte) => supabase.from(tabela).update(patch).in("id", parte).select());
 }
 
 export async function removerEmLote(tabela, ids) {
   if (!ids?.length) return [];
-  return ok(await supabase.from(tabela).delete().in("id", ids).select());
+  return porPartes(ids, (parte) => supabase.from(tabela).delete().in("id", parte).select());
 }
 
 export async function inserirLote(tabela, registros) {

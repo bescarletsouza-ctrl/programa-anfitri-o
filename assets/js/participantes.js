@@ -839,13 +839,20 @@ async function acaoEmMassa(acao) {
     return;
   }
 
-  // situacao / tipo / pagamento / etapa → menu ancorado no botão
+  // sem a lista da equipe o menu só teria "sem responsável": melhor avisar do que apagar o responsável sem querer
+  if (acao === "responsavel" && !membrosOrg.length) {
+    toast("Não consegui carregar a equipe. Atualize a página e tente de novo.", "erro");
+    return;
+  }
+
+  // situacao / tipo / categoria / responsavel / pagamento / etapa → menu ancorado no botão
   const btn = el("barra-acoes").querySelector(`[data-acao="${acao}"]`);
   let itens;
   if (acao === "tipo") itens = TIPOS.map((t) => ({ valor: t, rotulo: t }));
   else if (acao === "situacao") itens = SITUACOES.map((t) => ({ valor: t, rotulo: t }));
   else if (acao === "pagamento") itens = PAGAMENTOS.map((t) => ({ valor: t, rotulo: t }));
   else if (acao === "categoria") itens = [{ valor: "", rotulo: "— sem tipo —" }, ...categoriasIngresso().map((c) => ({ valor: c, rotulo: c }))];
+  else if (acao === "responsavel") itens = [...membrosOrg.map((m) => ({ valor: m.user_id, rotulo: m.nome || m.email })), { valor: "", rotulo: "— sem responsável —" }];
   else itens = [{ valor: "", rotulo: "Sem etapa" }, ...etapas.map((e) => ({ valor: e.id, rotulo: e.nome }))];
   const escolha = await abrirMenu(btn, itens);
   if (escolha === null) return;
