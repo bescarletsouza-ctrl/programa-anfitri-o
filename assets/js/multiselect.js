@@ -127,9 +127,10 @@ export function multiSelect(sel) {
           l.hidden = !!q && !l.textContent.toLowerCase().includes(q);
         });
       };
-      busca.focus();
     }
     posiciona();
+    // o foco só vem DEPOIS de posicionar: antes disso a lista ainda está no fim da página e o navegador rolava até lá
+    busca?.focus({ preventScroll: true });
     setTimeout(() => {
       document.addEventListener("click", foraClick, true);
       document.addEventListener("keydown", tecla, true);
