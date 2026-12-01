@@ -10,7 +10,7 @@ import {
   listConvidadosDoAnfitriao, salvar, remover, inserirLote, atualizarEmLote, removerEmLote,
   reSincCategoriaAnfitriao, reSincResponsavelAnfitriao,
   sincAnfitriaoParticipante, desvincularAoExcluirAnfitriao,
-  listSituacaoDosAnfitrioes, definirSituacaoDoAnfitriao,
+  listParticipantesDeAnfitrioes, participanteDeCadaAnfitriao, definirSituacaoDoAnfitriao,
   listUltimasMovimentacoes, listMovimentacoes,
 } from "./supabase.js";
 import { APP, TIPOS_ANFITRIAO } from "./config.js";
@@ -25,8 +25,34 @@ const el = (id) => document.getElementById(id);
 
 let CTX = null;
 let estagios = [], grupos = [], membrosOrg = [], tiposIngresso = [], lista = [];
-// situação do anfitrião = a do participante ligado a ele: { [anfitriao_id]: situacao }
-let situacoes = {};
+// situação do anfitrião = a do participante dele: { [anfitriao_id]: situacao } e, pra gravar, { [anfitriao_id]: participante_id }
+let situacoes = {}, partDe = {}, partsAnf = [];
+function aplicarSituacoes() {
+  const mapa = participanteDeCadaAnfitriao(lista, partsAnf);
+  situacoes = Object.fromEntries(Object.entries(mapa).map(([id, p]) => [id, p.situacao || "Confirmado"]));
+  partDe = Object.fromEntries(Object.entries(mapa).map(([id, p]) => [id, p.id]));
+}
+// Grava a situação no participante do anfitrião. Só atualiza a tela se gravou de verdade.
+async function gravarSituacao(a, situacao) {
+  if (!(await definirSituacaoDoAnfitriao({ ...a, participante_id: partDe[a.id] }, situacao))) return false;
+  situacoes[a.id] = situacao;
+  const p = partsAnf.find((x) => x.id === partDe[a.id]);
+  if (p) p.situacao = situacao;
+  return true;
+}
+// Quem não está em Participantes precisa entrar lá para ter situação. Pergunta antes, porque inclui a pessoa.
+async function incluirEmParticipantes(a, situacao) {
+  if (!confirmar(`${a.nome} ainda não está em Participantes.\n\nMarcar "Vai ao evento" e incluir lá com a situação "${situacao}"?`)) return false;
+  const atual = a.vai === false ? await salvar("anfitrioes", { id: a.id, vai: true }) : a;
+  const participanteId = await sincAnfitriaoParticipante(atual);
+  if (!participanteId) throw new Error("Não foi possível incluir em Participantes.");
+  await recarregarLista();
+  partDe[a.id] = participanteId;
+  if (!(await gravarSituacao(lista.find((x) => x.id === a.id) || atual, situacao))) {
+    throw new Error("A pessoa foi incluída, mas a situação não foi gravada.");
+  }
+  return true;
+}
 // última movimentação de estágio de cada anfitrião: { [id]: { de, para, em } }
 let movs = {};
 const nomeEstagioMov = (id) => estagios.find((s) => s.id === id)?.nome || "Sem estágio";
@@ -106,14 +132,15 @@ _iniciando.then((ctx) => { if (ctx) { CTX = ctx; carregar(ctx); } });
 
 async function carregar() {
   try {
-    [estagios, grupos, membrosOrg, tiposIngresso, lista, situacoes, movs] = await Promise.all([
+    [estagios, grupos, membrosOrg, tiposIngresso, lista, partsAnf, movs] = await Promise.all([
       listEstagios(), listGrupos(),
       CTX?.org?.id ? listarEquipe(CTX.org.id).catch(() => []) : Promise.resolve([]),
       listTiposIngresso().catch(() => []),
       listAnfitrioes(),
-      listSituacaoDosAnfitrioes().catch(() => ({})),
+      listParticipantesDeAnfitrioes().catch(() => []),
       listUltimasMovimentacoes("anfitriao"),
     ]);
+    aplicarSituacoes();
     el("f-situacao").innerHTML = `<option value="">Todas as situações</option>` +
       SITUACOES.map((s) => `<option>${esc(s)}</option>`).join("");
     preencherSelect(el("f-grupo"), grupos, "Todos os tipos");
@@ -133,11 +160,12 @@ async function carregar() {
 }
 
 async function recarregarLista() {
-  [lista, situacoes, movs] = await Promise.all([
+  [lista, partsAnf, movs] = await Promise.all([
     listAnfitrioes(),
-    listSituacaoDosAnfitrioes().catch(() => situacoes),
+    listParticipantesDeAnfitrioes().catch(() => partsAnf),
     listUltimasMovimentacoes("anfitriao"),
   ]);
+  aplicarSituacoes();
 }
 
 function preencherSelect(sel, arr, placeholder, valorAtual) {
@@ -229,8 +257,8 @@ function filtrar() {
   });
 }
 
-// Situação mostrada pro anfitrião: a do participante ligado; quem "não vai ao evento" não tem
-// participante, então aparece como Desativado (igual a quem não vai em Participantes).
+// Situação mostrada pro anfitrião: a do participante dele; quem "não vai ao evento" e não está em
+// Participantes aparece como Desativado.
 function situacaoExibida(a) { return situacoes[a.id] || (a.vai === false ? "Desativado" : ""); }
 function nomeGrupo(id) { return grupos.find((g) => g.id === id)?.nome; }
 function nomeEstagio(id) { return estagios.find((s) => s.id === id)?.nome || "—"; }
@@ -241,10 +269,8 @@ function nomeEstagio(id) { return estagios.find((s) => s.id === id)?.nome || "�
 // anfitrião sem participante).
 async function aplicarSituacaoDoEstagio(a, estagioId) {
   const alvo = estagios.find((s) => s.id === estagioId)?.situacao_alvo;
-  if (!alvo || !a.participante_id || situacoes[a.id] === alvo) return null;
-  if (!(await definirSituacaoDoAnfitriao(a, alvo))) return null;
-  situacoes[a.id] = alvo;
-  return alvo;
+  if (!alvo || !partDe[a.id] || a.vai === false || situacoes[a.id] === alvo) return null;
+  return (await gravarSituacao(a, alvo)) ? alvo : null;
 }
 function respDoGrupo(grupoId) { return grupos.find((g) => g.id === grupoId)?.responsavel_user_id || null; }
 
@@ -352,7 +378,7 @@ async function editarCelula(id, campo, td) {
     atualValor = a.estagio_id || "";
   } else if (campo === "situacao") {
     itens = SITUACOES.map((s) => ({ valor: s, rotulo: s }));
-    atualValor = situacoes[a.id] || "";
+    atualValor = situacaoExibida(a);
   } else if (campo === "presenca") {
     itens = [{ valor: "sim", rotulo: "Sim" }, { valor: "nao", rotulo: "Não" }];
     atualValor = a.presenca ? "sim" : "nao";
@@ -390,8 +416,12 @@ async function editarCelula(id, campo, td) {
       const novaSit = await aplicarSituacaoDoEstagio(a, escolha || null);
       if (novaSit) toast(`${a.nome}: situação → ${novaSit}.`, "ok");
     } else if (campo === "situacao") {
-      await definirSituacaoDoAnfitriao(a, escolha);
-      situacoes[id] = escolha;
+      if (partDe[id]) {
+        if (!(await gravarSituacao(a, escolha))) throw new Error("A situação não foi gravada.");
+      } else if (!(await incluirEmParticipantes(a, escolha))) {
+        td.classList.remove("salvando");
+        return;
+      }
     } else if (campo === "presenca") {
       const atualizado = await salvar("anfitrioes", { id, presenca: escolha === "sim" });
       Object.assign(a, atualizado);
@@ -742,7 +772,7 @@ function modalEstagio(et) {
 // (desativados ficam de fora: não ressuscita cancelamento)
 function divergentesDoEstagio(et) {
   if (!et?.situacao_alvo) return [];
-  return lista.filter((a) => a.estagio_id === et.id && a.participante_id && a.vai !== false
+  return lista.filter((a) => a.estagio_id === et.id && partDe[a.id] && a.vai !== false
     && situacoes[a.id] && situacoes[a.id] !== et.situacao_alvo && situacoes[a.id] !== "Desativado");
 }
 
@@ -753,7 +783,7 @@ async function aplicarSituacaoNoEstagio(et) {
   if (!alvos.length) { toast("Todos já estão com essa situação.", "ok"); return; }
   if (!confirmar(`Mudar a situação de ${alvos.length} anfitrião(ões) do estágio "${et.nome}" para ${et.situacao_alvo}? As integrações não serão disparadas.`)) return;
   try {
-    await atualizarEmLote("participantes", alvos.map((a) => a.participante_id), { situacao: et.situacao_alvo });
+    await atualizarEmLote("participantes", alvos.map((a) => partDe[a.id]), { situacao: et.situacao_alvo });
     toast(`${alvos.length} anfitrião(ões) agora em ${et.situacao_alvo}.`, "ok");
     await recarregarLista();
     render();
@@ -1113,7 +1143,7 @@ async function abrirGavetaDetalhe(id) {
           ${SITUACOES.map((s) => `<option ${s === situacoes[a.id] ? "selected" : ""}>${s}</option>`).join("")}</select></label>`
         : a.vai === false ? `<div class="campo"><span>Situação</span>
         <div><span class="badge ${badgeSituacao("Desativado")}">Desativado</span></div>
-        <span class="cel-tenue" style="font-size:.72rem">Não vai ao evento, por isso não está em Participantes. Marque “Vai ao evento” e salve para ele ter situação própria.</span></div>` : ""}
+        <span class="cel-tenue" style="font-size:.72rem">Não vai ao evento e não está em Participantes. Marque “Vai ao evento” e salve para ter situação própria.</span></div>` : ""}
       <label class="campo" style="display:flex;gap:8px;align-items:center">
         <input type="checkbox" id="d-vai" ${a.vai !== false ? "checked" : ""} /> <span style="margin:0">Vai ao evento</span></label>
       <label class="campo" style="display:flex;gap:8px;align-items:center">
@@ -1198,8 +1228,12 @@ async function abrirGavetaDetalhe(id) {
       await recarregarLista();
       const fresco = lista.find((x) => x.id === a.id) || atualizado;
       if (sitEscolhida && sitEscolhida !== sitAntes) {
-        await definirSituacaoDoAnfitriao(fresco, sitEscolhida).catch((e) => console.warn(e));
-        situacoes[a.id] = sitEscolhida;
+        if (!(await gravarSituacao(fresco, sitEscolhida))) {
+          toast("Os outros dados foram salvos, mas a situação não: a pessoa não está mais em Participantes.", "erro");
+          render();
+          fecharGaveta();
+          return;
+        }
       } else if (mudouEstagio) {
         await aplicarSituacaoDoEstagio(fresco, atualizado.estagio_id || null).catch((e) => console.warn(e));
       }

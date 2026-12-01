@@ -112,13 +112,53 @@ export const listCamposPersonalizados = (eid) =>
 export const listAnfitrioes = (eid) =>
   supabase.from("anfitrioes_com_stats").select("*").eq("evento_id", ev(eid)).order("nome").then(ok);
 
-// Situação de cada anfitrião = a do participante ligado a ele (só existe
-// pra quem vai ao evento). Retorna { [anfitriao_id]: situacao }.
-export const listSituacaoDosAnfitrioes = (eid) =>
-  supabase.from("participantes").select("anfitriao_id, situacao")
-    .eq("evento_id", ev(eid)).not("anfitriao_id", "is", null)
-    .then(ok)
-    .then((rows) => Object.fromEntries(rows.map((r) => [r.anfitriao_id, r.situacao || "Confirmado"])));
+// A situação do anfitrião é a do participante dele em Participantes (um campo só, nas duas telas).
+export const listParticipantesDeAnfitrioes = (eid) =>
+  todasAsLinhas(() => supabase.from("participantes")
+    .select("id, anfitriao_id, nome, email, tipo, situacao, created_at")
+    .eq("evento_id", ev(eid))
+    .order("created_at", { ascending: false })
+    .order("id"));
+
+const semAcento = (t) => (t || "").normalize("NFD").replace(/[̀-ͯ]/g, "").trim().toLowerCase();
+
+// Qual é o participante de cada anfitrião: { [anfitriao_id]: participante }. Vale, nesta ordem: o ligado a ele
+// (anfitrioes.participante_id), um que aponte para ele (participantes.anfitriao_id) e, se a ligação se perdeu
+// (ex.: "não vai ao evento", tipo trocado, cadastro importado à parte), o de mesmo e-mail.
+// Pelo e-mail só vale quem é do tipo Anfitrião ou tem o mesmo primeiro nome: e-mail de empresa pode ser de outra pessoa.
+export function participanteDeCadaAnfitriao(anfitrioes, participantes) {
+  const porId = new Map(), porAnfitriao = new Map(), porEmail = new Map();
+  const juntar = (mapa, chave, p) => {
+    if (!chave) return;
+    if (!mapa.has(chave)) mapa.set(chave, []);
+    mapa.get(chave).push(p);
+  };
+  for (const p of participantes) {
+    porId.set(p.id, p);
+    juntar(porAnfitriao, p.anfitriao_id, p);
+    if (!p.anfitriao_id) juntar(porEmail, (p.email || "").trim().toLowerCase(), p);
+  }
+  const escolher = (cands, a) => cands.find((p) => p.tipo === "Anfitrião" && semAcento(p.nome) === semAcento(a.nome))
+    || cands.find((p) => p.tipo === "Anfitrião") || cands.find((p) => semAcento(p.nome) === semAcento(a.nome)) || cands[0];
+  const mapa = {}, usados = new Set();
+  const ligar = (a, p) => { if (p && !usados.has(p.id)) { mapa[a.id] = p; usados.add(p.id); } };
+  // passadas separadas: a ligação certa de um anfitrião não pode ser tomada por outro através do e-mail
+  for (const a of anfitrioes) {
+    const p = porId.get(a.participante_id);
+    if (p && (!p.anfitriao_id || p.anfitriao_id === a.id)) ligar(a, p);
+  }
+  for (const a of anfitrioes) {
+    if (!mapa[a.id]) ligar(a, escolher(porAnfitriao.get(a.id) || [], a));
+  }
+  for (const a of anfitrioes) {
+    if (mapa[a.id]) continue;
+    const primeiro = semAcento(a.nome).split(/\s+/)[0];
+    const cands = (porEmail.get((a.email || "").trim().toLowerCase()) || []).filter((p) =>
+      !usados.has(p.id) && (p.tipo === "Anfitrião" || semAcento(p.nome).split(/\s+/)[0] === primeiro));
+    ligar(a, escolher(cands, a));
+  }
+  return mapa;
+}
 
 export const listConvidados = (eid) =>
   todasAsLinhas(() => supabase
