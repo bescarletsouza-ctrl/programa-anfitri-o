@@ -855,7 +855,7 @@ export const listIntegracoes = (eid) =>
 
 export const listWebhookEntregas = (eid) =>
   supabase.from("webhook_entregas").select("*").eq("evento_id", ev(eid))
-    .order("at", { ascending: false }).limit(60).then(ok);
+    .order("at", { ascending: false }).limit(200).then(ok);
 
 // URL que ticketeiras / gateways chamam para criar participantes.
 export const webhookEntradaUrl = (token) =>

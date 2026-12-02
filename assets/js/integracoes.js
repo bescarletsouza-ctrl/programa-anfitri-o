@@ -389,17 +389,51 @@ function modalEntrada(row) {
 }
 
 /* ---- Log ---- */
+// Quem foi afetado: o participante (ou convidado) que seguiu no corpo enviado.
+function pessoaDoLog(e) {
+  const d = e.payload || {};
+  const p = d.participante || d.convidado || d;
+  const nome = typeof p?.nome === "string" ? p.nome : "";
+  const email = typeof p?.email === "string" ? p.email : "";
+  return { nome, email, telefone: typeof p?.telefone === "string" ? p.telefone : "" };
+}
+
 function renderLog() {
   const nome = (id) => integracoes.find((x) => x.id === id)?.nome || "—";
   el("wrap-log").hidden = entregas.length === 0;
   el("vazio-log").hidden = entregas.length !== 0;
-  el("linhas-log").innerHTML = entregas.map((e) => `
-    <tr>
+  el("linhas-log").innerHTML = entregas.map((e, i) => {
+    const p = pessoaDoLog(e);
+    return `
+    <tr data-log="${i}" style="cursor:pointer" title="Ver detalhes">
       <td>${formatarData(e.at, true)}</td>
       <td>${esc(nome(e.integracao_id))}</td>
       <td><span class="integ-tag">${esc(rotuloGatilho(e.gatilho || "—"))}</span></td>
+      <td>${p.nome || p.email ? `${esc(p.nome || "—")}<div class="cel-tenue" style="font-size:.74rem">${esc(p.email)}</div>` : `<span class="cel-tenue">—</span>`}</td>
       <td>${e.ok
         ? `<span class="badge badge-ok">OK${e.status ? " " + e.status : ""}</span>`
-        : `<span class="badge badge-erro" title="${esc(e.erro || "")}">Falhou${e.status ? " " + e.status : ""}</span>`}</td>
-    </tr>`).join("");
+        : `<span class="badge badge-erro">Falhou${e.status ? " " + e.status : ""}</span>`}</td>
+    </tr>`;
+  }).join("");
+  el("linhas-log").querySelectorAll("tr[data-log]").forEach((tr) => {
+    tr.onclick = () => detalheDoLog(entregas[Number(tr.dataset.log)], nome);
+  });
+}
+
+function detalheDoLog(e, nomeDe) {
+  const p = pessoaDoLog(e);
+  const linha = (rot, val) => `<div class="campo"><span>${esc(rot)}</span><div>${val}</div></div>`;
+  abrirModal({
+    titulo: e.ok ? "Entrega feita" : "Entrega que falhou",
+    textoConfirmar: "Fechar",
+    corpoHtml: `
+      ${linha("Quando", esc(formatarData(e.at, true)))}
+      ${linha("Integração", esc(nomeDe(e.integracao_id)))}
+      ${linha("Gatilho", esc(rotuloGatilho(e.gatilho || "—")))}
+      ${linha("Pessoa", p.nome || p.email || p.telefone
+        ? esc([p.nome, p.email, p.telefone].filter(Boolean).join(" · ")) : `<span class="cel-tenue">Não consta no registro.</span>`)}
+      ${linha("Resultado", `${e.ok ? "OK" : "Falhou"}${e.status ? " (código " + e.status + ")" : ""}`)}
+      ${e.erro ? linha("Resposta do destino", `<pre style="white-space:pre-wrap;word-break:break-word;margin:0;font-size:.8rem">${esc(e.erro)}</pre>`) : ""}`,
+    aoMontar: (fundo) => fundo.querySelector(".rodape [data-fechar]")?.remove(),
+  });
 }
