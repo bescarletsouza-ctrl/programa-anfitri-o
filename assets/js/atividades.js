@@ -322,9 +322,41 @@ function renderLista() {
   if (gavetaBusca) linhas = linhas.filter((l) => `${l.nome} ${l.categoria} ${l.email} ${l.codigo} ${l.situacao}`.toLowerCase().includes(gavetaBusca));
   linhas.sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
 
+  // pesquisando por nome: além dos inscritos, mostra quem ainda não está na lista, pra adicionar (e dar entrada) dali mesmo
+  const idsInscritos = new Set(todos.map((l) => l.pid));
+  const fora = !gavetaBusca ? [] : participantes
+    .filter((p) => !idsInscritos.has(p.id) && `${p.nome} ${p.email || ""} ${p.codigo || ""} ${p.ingresso || ""} ${p.tipo || ""} ${situacaoDe(p)}`.toLowerCase().includes(gavetaBusca))
+    .sort((a, b) => (a.nome || "").localeCompare(b.nome || "", "pt-BR"));
+  const bloqueado = (pid) => !!participantes.find((x) => x.id === pid)?.acesso_bloqueado;
+  const botaoEntrada = (pid, rotulo) => bloqueado(pid)
+    ? `<span class="badge badge-erro">Acesso bloqueado</span>`
+    : `<button type="button" class="btn btn-primario btn-sm" data-entrada>${rotulo}</button>`;
+  const htmlFora = !fora.length ? "" : `
+    <div class="pagina-sub" style="margin:14px 0 8px">${fora.length} não inscrito(s)${fora.length > 30 ? " · refine a busca (mostrando 30)" : ""}</div>
+    ${fora.slice(0, 30).map((p) => `<div class="checkin-item" data-fora="${p.id}" style="padding:10px 12px;flex-wrap:wrap">
+      <div class="checkin-item-info">
+        <strong>${esc(p.nome)}</strong>
+        <span class="checkin-meta">
+          ${seloSituacao(situacaoDe(p))}
+          <span class="chip-cat">${esc(p.ingresso || p.tipo || "—")}</span>
+          <span class="chip-codigo">${esc(p.codigo || "—")}</span>
+        </span>
+      </div>
+      <div class="checkin-item-acao" style="display:flex;gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn btn-secundario btn-sm" data-inscrever>Adicionar</button>
+        ${botaoEntrada(p.id, "Adicionar + check-in")}
+      </div>
+    </div>`).join("")}`;
+  const ligarFora = () => alvo.querySelectorAll("[data-fora]").forEach((row) => {
+    row.querySelectorAll("[data-inscrever],[data-entrada]").forEach((b) => {
+      b.onclick = () => adicionarPelaBusca(row.dataset.fora, b.hasAttribute("data-entrada"), b);
+    });
+  });
+
   if (!linhas.length) {
-    alvo.innerHTML = `<div id="ga-bar"></div><p class="pagina-sub" style="margin:0">${gavetaBusca ? "Ninguém encontrado." : "Ninguém inscrito nesta atividade ainda."}</p>`;
+    alvo.innerHTML = `<div id="ga-bar"></div><p class="pagina-sub" style="margin:0">${!gavetaBusca ? "Ninguém inscrito nesta atividade ainda." : fora.length ? "Nenhum inscrito com essa busca." : "Ninguém encontrado."}</p>` + htmlFora;
     sincBarraLista(todos);
+    ligarFora();
     return;
   }
 
@@ -349,10 +381,11 @@ function renderLista() {
         </span>
       </div>
       <div class="checkin-item-acao">
-        ${l.estado === "dentro" ? `<button class="btn btn-fantasma btn-sm" data-saida>Registrar saída</button>` : ""}
+        ${l.estado === "dentro" ? `<button class="btn btn-fantasma btn-sm" data-saida>Registrar saída</button>` : gavetaBusca ? botaoEntrada(l.pid, "Check-in") : ""}
       </div>
     </label>`)
-    .join("");
+    .join("") + htmlFora;
+  ligarFora();
 
   alvo.querySelectorAll("[data-pid]").forEach((row) => {
     row.querySelector("[data-sel]").onchange = (e) => {
@@ -361,6 +394,8 @@ function renderLista() {
     };
     const bs = row.querySelector("[data-saida]");
     if (bs) bs.onclick = (e) => { e.preventDefault(); registrarSaida(row.dataset.pid, bs); };
+    const be = row.querySelector("[data-entrada]");
+    if (be) be.onclick = (e) => { e.preventDefault(); adicionarPelaBusca(row.dataset.pid, true, be); };
   });
   sincBarraLista(todos);
 }
@@ -604,6 +639,43 @@ async function adicionarSelecionados() {
     renderGavetaCorpo();
     render();
     toast(`${novos} participante(s) inscrito(s). Eles só contam como presentes depois da leitura do QR.`, "ok");
+  } catch (e) {
+    btn.disabled = false;
+    toast(e.message, "erro");
+  }
+}
+
+// Pela pesquisa por nome: inscreve (se ainda não estiver) e, se pedido, já registra a entrada na atividade.
+async function adicionarPelaBusca(pid, comEntrada, btn) {
+  const atv = gavetaAtv;
+  const p = participantes.find((x) => x.id === pid);
+  if (!atv || !p) return;
+  btn.disabled = true;
+  try {
+    if (comEntrada) {
+      checkins = await listCheckins();   // relê: o app pode ter dado a entrada agora há pouco
+      const noLocal = credenciadosDe(atv.id);
+      if (noLocal.some((c) => c.pid === pid)) {
+        renderGavetaCorpo(); render();
+        toast(`${p.nome} já está no local.`, "ok");
+        return;
+      }
+      const alertas = [];
+      const cat = (p.ingresso || p.tipo || "").trim();
+      if (atv.categorias?.length && !atv.categorias.includes(cat)) alertas.push("a categoria não é liberada nesta atividade");
+      if (atv.vagas && noLocal.length >= atv.vagas) alertas.push("a atividade está lotada");
+      if (situacaoDe(p) === "Desativado") alertas.push("a situação do participante é Desativado");
+      if (alertas.length && !confirmar(`Atenção, ${p.nome}: ${alertas.join("; ")}.\n\nFazer o check-in mesmo assim?`)) {
+        btn.disabled = false;
+        return;
+      }
+    }
+    await inscreverNaPlataforma(atv.id, [pid]);
+    if (comEntrada) await registrarCheckin(pid, "entrada", "atividades", atv.id);
+    [checkins, inscritos] = await Promise.all([listCheckins().catch(() => checkins), listInscritosAtividades().catch(() => inscritos)]);
+    renderGavetaCorpo();
+    render();
+    toast(comEntrada ? `Check-in de ${p.nome} feito.` : `${p.nome} adicionado(a) à atividade.`, "ok");
   } catch (e) {
     btn.disabled = false;
     toast(e.message, "erro");

@@ -425,6 +425,8 @@ body.ck-app {
 .ck-insc-item strong { font-size: .98rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ck-insc-item span { font-size: .8rem; color: var(--ck-texto-suave); }
 .ck-insc-item .ck-mini { flex-shrink: 0; }
+.ck-insc-item > div.ck-insc-acoes { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.ck-mini.forte { background: #16a34a; color: #fff; }
 .ck-insc-ok { color: #22c55e; font-weight: 700; font-size: .8rem; flex-shrink: 0; }
 
 /* ---- ficha do participante (abas Ações / Label) ---- */

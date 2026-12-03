@@ -812,12 +812,17 @@ function renderInscritos(atv) {
       ? achados.map((p) => {
           const atvs = atividadesDe(p.id);
           const ja = estaInscrito(p.id, atv.id);
+          const dentro = !!saldoAtividade(p.id, atv.id);
+          // quem está inscrito pode dar entrada; quem não está só entra junto com a inscrição (precisa da liberação)
+          const acoes = p.acesso_bloqueado ? `<span class="ck-insc-saiu">Acesso bloqueado</span>`
+            : dentro ? `<span class="ck-insc-ok">✓ No local</span>`
+            : ja ? `<span class="ck-insc-ok">✓ Inscrito</span><button class="ck-mini forte" data-entrada>Check-in</button>`
+            : podeAdd ? `<button class="ck-mini" data-inscrever>Adicionar</button><button class="ck-mini forte" data-entrada>Adicionar + check-in</button>` : "";
           return `<div class="ck-insc-item" data-pid="${p.id}"><div>
               <strong>${esc(p.nome)}</strong>
               <span>${esc(p.telefone || "sem telefone")} · ${esc((p.ingresso || p.tipo || "sem categoria"))}</span>
               <span>${atvs.length ? "Inscrito em: " + esc(atvs.join(", ")) : "Sem atividades"}</span></div>
-            ${ja ? `<span class="ck-insc-ok">✓ Inscrito</span>`
-                 : podeAdd ? `<button class="ck-mini" data-inscrever>Inscrever</button>` : ""}</div>`;
+            <div class="ck-insc-acoes">${acoes}</div></div>`;
         }).join("")
       : `<p class="ck-busca-vazio">Ninguém encontrado.</p>`;
     el("atv-insc-lista").querySelectorAll("[data-inscrever]").forEach((b) => {
@@ -825,6 +830,14 @@ function renderInscritos(atv) {
         const pid = b.closest("[data-pid]").dataset.pid;
         b.disabled = true;
         await inscrever(participantes.find((x) => x.id === pid), atv);
+        renderAtividades();
+      };
+    });
+    el("atv-insc-lista").querySelectorAll("[data-entrada]").forEach((b) => {
+      b.onclick = async () => {
+        const pid = b.closest("[data-pid]").dataset.pid;
+        b.disabled = true;
+        await entradaPelaBusca(participantes.find((x) => x.id === pid), atv);
         renderAtividades();
       };
     });
@@ -902,6 +915,21 @@ async function registrarAcessoAtv(p, atv, acao) {
   await comOffline(op);
   checkins.unshift({ id: op.uid, participante_id: p.id, acao, at: op.at, atividade_id: atv.id, origem: ORIGEM_APP,
     participante: { nome: p.nome, ingresso: p.ingresso, codigo: p.codigo } });
+}
+
+// Check-in escolhendo pelo nome: quem não está inscrito é inscrito antes (só com a liberação do aparelho)
+async function entradaPelaBusca(p, atv) {
+  if (!p || !atv) return;
+  if (p.acesso_bloqueado) { toast("Acesso bloqueado.", "erro"); return; }
+  if (saldoAtividade(p.id, atv.id)) { toast(`Já está na atividade ${atv.nome}.`, "ok"); return; }
+  if (!estaInscrito(p.id, atv.id) && !(await inscrever(p, atv))) return;
+  try {
+    const notas = await notasDaEntrada(p, atv);
+    await registrarAcessoAtv(p, atv, "entrada");
+    telaSucesso(p, null, { texto: `Entrada em ${atv.nome}`, notas, duracao: 2200 });
+  } catch (e) {
+    toast(e.message || "Falha ao registrar a entrada.", "erro");
+  }
 }
 
 // Observações mostradas junto com a confirmação da entrada na atividade
