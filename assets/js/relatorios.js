@@ -113,11 +113,46 @@ function resumoPorPortao(dia) {
     return { id: p.id, nome: p.nome, ativo: p.ativo, pessoas: n, lidas: s?.lidas || 0, repetidas: (s?.lidas || 0) - n };
   });
 }
-const diasComAcesso = () => [...new Set(entradasNosPontos("").map((a) => diaSP(a.at)))].sort().reverse();
+// dias com movimento: leitura em portão ou credenciamento (no começo do dia pode haver só um dos dois)
+const diasComAcesso = () => [...new Set([...entradasNosPontos(""), ...credenciamentos()].map((a) => diaSP(a.at)))].sort().reverse();
+
+// Totais do dia (dia = "" junta todos). A soma simples conta duas vezes quem foi credenciado E passou num portão;
+// "presentes" conta cada pessoa uma vez só.
+function resumoDoDia(dia) {
+  const cred = new Set(credenciamentos().filter((c) => !dia || diaSP(c.at) === dia).map((c) => c.participante_id));
+  const acesso = new Set(entradasNosPontos(dia).map((a) => a.participante_id));
+  const nosDois = [...cred].filter((id) => acesso.has(id)).length;
+  return { credenciados: cred.size, acesso: acesso.size, soma: cred.size + acesso.size, nosDois, presentes: cred.size + acesso.size - nosDois };
+}
+const LINHAS_DO_TOTAL = [
+  ["credenciados", "Total de credenciados"],
+  ["acesso", "Controle de acesso (pessoas diferentes em todos os portões)"],
+  ["soma", "Soma: credenciados + controle de acesso"],
+  ["nosDois", "Pessoas que estão nos dois (contadas duas vezes na soma)"],
+  ["presentes", "Total de presentes"],
+];
+function quadroDeTotais(dia) {
+  const r = resumoDoDia(dia);
+  const quando = !dia ? "em todos os dias" : dia === diaSP(new Date().toISOString()) ? "hoje" : `em ${dataBR(dia)}`;
+  return `<h3 style="margin:18px 0 8px;font-size:1rem">Totais ${quando}</h3>
+    <div class="tabela-wrap"><table class="tabela"><tbody>${LINHAS_DO_TOTAL.map(([chave, rotulo]) => {
+      const final = chave === "presentes";
+      return `<tr data-total="${chave}">
+        <td>${final ? `<strong>${rotulo} ${quando}</strong> <span class="cel-tenue">(sem repetir ninguém)</span>` : rotulo}</td>
+        <td style="text-align:right"><strong style="font-size:${final ? "1.6rem" : "1.15rem"}">${r[chave]}</strong></td>
+      </tr>`;
+    }).join("")}</tbody></table></div>`;
+}
 
 async function exportarPortoes() {
   const dias = diaPonto ? [diaPonto] : diasComAcesso().reverse();
-  const linhas = dias.flatMap((d) => resumoPorPortao(d).filter((l) => l.lidas).map((l) => ({ ...l, dia: d })));
+  const linhas = dias.flatMap((d) => {
+    const r = resumoDoDia(d);
+    return [
+      ...resumoPorPortao(d).filter((l) => l.lidas).map((l) => ({ ...l, dia: d })),
+      ...LINHAS_DO_TOTAL.map(([chave, rotulo]) => ({ dia: d, nome: rotulo, pessoas: r[chave], lidas: "", repetidas: "" })),
+    ];
+  });
   if (!linhas.length) { toast("Nada para exportar.", "erro"); return; }
   await baixarXLSX("controle-de-acesso-por-portao.xlsx", linhas, [
     { rotulo: "Dia", valor: (l) => dataBR(l.dia) },
@@ -134,16 +169,6 @@ const credenciamentos = () => checkins.filter((c) => c.acao === "entrada" && !c.
 // pessoas diferentes: quem foi lido duas vezes conta uma
 const pessoas = (linhas) => new Set(linhas.map((c) => c.participante_id)).size;
 
-// Pra conferir um número com o outro no dia escolhido: dos credenciados no dia, quantos passaram em algum ponto.
-function conferenciaDoDia(dia) {
-  if (!dia) return "";
-  const cred = new Set(credenciamentos().filter((c) => diaSP(c.at) === dia).map((c) => c.participante_id));
-  if (!cred.size) return "";
-  const noPonto = new Set(acessosPontos.filter((a) => a.acao === "entrada" && diaSP(a.at) === dia).map((a) => a.participante_id));
-  const passaram = [...cred].filter((id) => noPonto.has(id)).length;
-  return `<p class="pagina-sub" style="margin:10px 0 0">Em ${dataBR(dia)}: <b>${cred.size}</b> pessoa(s) credenciada(s) · <b>${passaram}</b> delas passaram em algum ponto · <b>${cred.size - passaram}</b> não passaram.</p>`;
-}
-
 function renderPontos() {
   const sec = el("sec-pontos");
   if (!pontos.length) { sec.hidden = true; return; }
@@ -157,8 +182,6 @@ function renderPontos() {
   el("btn-exportar-pontos").onclick = exportarPortoes;
 
   const linhas = resumoPorPortao(diaPonto);
-  const diferentes = new Set(entradasNosPontos(diaPonto).map((a) => a.participante_id)).size;
-  // a linha de baixo NÃO é a soma dos portões: quem passa em dois portões é uma pessoa só
   el("rel-pontos").innerHTML = `<div class="tabela-wrap"><table class="tabela">
       <thead><tr><th>Portão</th><th>Pessoas (sem duplicação)</th><th>Entradas registradas</th><th>Repetidas</th></tr></thead>
       <tbody>${linhas.map((l) => `<tr data-portao="${l.id}">
@@ -167,9 +190,7 @@ function renderPontos() {
         <td>${l.lidas}</td>
         <td>${l.repetidas}</td>
       </tr>`).join("")}</tbody>
-    </table></div>
-    <p style="margin:10px 0 0">Pessoas diferentes em todos os portões${diaPonto ? ` em ${dataBR(diaPonto)}` : ""}: <strong style="font-size:1.25rem">${diferentes}</strong></p>`
-    + conferenciaDoDia(diaPonto);
+    </table></div>` + quadroDeTotais(diaPonto);
 }
 
 function renderAtividades() {
