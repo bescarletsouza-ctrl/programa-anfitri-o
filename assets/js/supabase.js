@@ -622,9 +622,9 @@ export const listPontos = (eid) =>
 
 // mais recentes primeiro; 5000 cobre um evento grande inteiro
 export const listAcessosPontos = (eid) =>
-  supabase.from("acessos_pontos")
+  todasAsLinhas(() => supabase.from("acessos_pontos")
     .select("*, participante:participantes(nome, ingresso, tipo, codigo, email, empresa)")
-    .eq("evento_id", ev(eid)).order("at", { ascending: false }).limit(5000).then(ok);
+    .eq("evento_id", ev(eid)).order("at", { ascending: false }).order("id"));
 
 // ---- Inserção IDEMPOTENTE (modo offline) ------------------------------------------------------------------
 // O app gera o id (uuid) e a hora (at) no celular, na hora em que a pessoa foi lida — mesmo sem internet. Reenviar a

@@ -111,6 +111,21 @@ function checkinsPorPonto(dia) {
   return unicos;
 }
 
+// Credenciamento do evento: só as entradas fora de atividade (entrada em atividade é outra coisa).
+const credenciamentos = () => checkins.filter((c) => c.acao === "entrada" && !c.atividade_id);
+// pessoas diferentes: quem foi lido duas vezes conta uma
+const pessoas = (linhas) => new Set(linhas.map((c) => c.participante_id)).size;
+
+// Pra conferir um número com o outro no dia escolhido: dos credenciados no dia, quantos passaram em algum ponto.
+function conferenciaDoDia(dia) {
+  if (!dia) return "";
+  const cred = new Set(credenciamentos().filter((c) => diaSP(c.at) === dia).map((c) => c.participante_id));
+  if (!cred.size) return "";
+  const noPonto = new Set(acessosPontos.filter((a) => a.acao === "entrada" && diaSP(a.at) === dia).map((a) => a.participante_id));
+  const passaram = [...cred].filter((id) => noPonto.has(id)).length;
+  return `<p class="pagina-sub" style="margin:10px 0 0">Em ${dataBR(dia)}: <b>${cred.size}</b> pessoa(s) credenciada(s) · <b>${passaram}</b> delas passaram em algum ponto · <b>${cred.size - passaram}</b> não passaram.</p>`;
+}
+
 function renderPontos() {
   const sec = el("sec-pontos");
   if (!pontos.length) { sec.hidden = true; return; }
@@ -131,7 +146,7 @@ function renderPontos() {
         <span class="rel-barra-nome" title="${esc(l.nome)}">${esc(l.nome)}${l.ativo ? "" : " (inativo)"}</span>
         <span class="rel-barra-trilha"><i style="width:${Math.round((l.n / max) * 100)}%"></i></span>
         <span class="rel-barra-valor">${l.n}</span>
-      </div>`).join("");
+      </div>`).join("") + conferenciaDoDia(diaPonto);
 }
 
 function renderAtividades() {
@@ -162,9 +177,9 @@ function renderKpis() {
   const presentes = participantes.filter((p) => p.presente).length;
   const t0 = hoje0().getTime();
   const agora = Date.now();
-  const entradas = checkins.filter((c) => c.acao === "entrada");
-  const hoje = entradas.filter((c) => new Date(c.at).getTime() >= t0).length;
-  const ultimaHora = entradas.filter((c) => agora - new Date(c.at).getTime() <= 3600000).length;
+  const entradas = credenciamentos();
+  const hoje = pessoas(entradas.filter((c) => new Date(c.at).getTime() >= t0));
+  const ultimaHora = pessoas(entradas.filter((c) => agora - new Date(c.at).getTime() <= 3600000));
   const taxa = total ? Math.round((presentes / total) * 100) : 0;
 
   // só mostra faturamento se algum Tipo de ingresso tiver preço configurado
@@ -184,7 +199,7 @@ function renderKpis() {
 }
 
 function renderDias() {
-  const entradas = checkins.filter((c) => c.acao === "entrada");
+  const entradas = credenciamentos();
   if (!entradas.length) {
     el("rel-dias").innerHTML = `<p class="pagina-sub" style="margin:auto">Nenhum credenciamento registrado ainda.</p>`;
     return;
@@ -196,11 +211,11 @@ function renderDias() {
   if ((hoje - primeiro) / 86400000 > MAX_DIAS) primeiro = new Date(hoje.getTime() - MAX_DIAS * 86400000);
 
   const dias = [];
-  for (let d = new Date(primeiro); d <= hoje; d.setDate(d.getDate() + 1)) dias.push({ d: new Date(d), n: 0 });
+  for (let d = new Date(primeiro); d <= hoje; d.setDate(d.getDate() + 1)) dias.push({ d: new Date(d), n: 0, quem: new Set() });
   entradas.forEach((c) => {
     const t = new Date(c.at); t.setHours(0, 0, 0, 0);
     const slot = dias.find((x) => x.d.getTime() === t.getTime());
-    if (slot) slot.n++;
+    if (slot) slot.n = slot.quem.add(c.participante_id).size;
   });
   const max = Math.max(1, ...dias.map((x) => x.n));
   el("rel-dias").innerHTML = dias
@@ -215,11 +230,13 @@ function renderDias() {
 function renderHoras() {
   const t0 = hoje0().getTime();
   const porHora = Array(24).fill(0);
-  checkins.forEach((c) => {
-    if (c.acao !== "entrada") return;
+  // cada pessoa entra uma vez, na hora da primeira leitura do dia (a lista vem da mais nova pra mais antiga)
+  const primeira = new Map();
+  credenciamentos().forEach((c) => {
     const d = new Date(c.at);
-    if (d.getTime() >= t0) porHora[d.getHours()]++;
+    if (d.getTime() >= t0 && !(primeira.get(c.participante_id) <= d)) primeira.set(c.participante_id, d);
   });
+  primeira.forEach((d) => porHora[d.getHours()]++);
   const max = Math.max(1, ...porHora);
   // mostra da 1ª hora com movimento (ou 7h) até a última (ou 22h)
   let ini = porHora.findIndex((n) => n > 0);
