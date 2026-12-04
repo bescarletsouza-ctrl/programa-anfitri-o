@@ -29,6 +29,18 @@
     <div id="painel" hidden>
       <div class="grid grid-4" id="kpis" style="margin-bottom:26px"></div>
 
+      <div class="rel-secao" id="sec-pontos" hidden>
+        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+          <h2 style="margin:0">Controle de acesso por portão <span class="rel-secao-sub">(sem duplicação)</span></h2>
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <select class="select" id="rel-pontos-dia" style="width:auto" aria-label="Dia"></select>
+            <button type="button" class="btn btn-secundario btn-sm" id="btn-exportar-pontos">Exportar Excel</button>
+          </div>
+        </div>
+        <div id="rel-pontos"></div>
+        <p class="pagina-sub" style="margin:10px 0 0;font-size:.78rem">Cada pessoa conta uma vez por portão em cada dia, mesmo que o QR seja lido mais de uma vez. “Repetidas” são entradas da mesma pessoa no mesmo portão e dia, que não somam.</p>
+      </div>
+
       <div class="rel-secao">
         <h2>Credenciamentos por dia <span class="rel-secao-sub">(pessoas; atividades e pontos não entram)</span></h2>
         <div class="rel-horas" id="rel-dias"></div>
@@ -59,15 +71,6 @@
           </div>
         </div>
         <div id="rel-faturamento-perfil"></div>
-      </div>
-
-      <div class="rel-secao" id="sec-pontos" hidden>
-        <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:2px">
-          <h2 style="margin:0">Check-ins por ponto de controle <span class="rel-secao-sub">(únicos por dia)</span></h2>
-          <select class="select" id="rel-pontos-dia" style="width:auto" aria-label="Dia"></select>
-        </div>
-        <div id="rel-pontos"></div>
-        <p class="pagina-sub" style="margin:10px 0 0;font-size:.78rem">Cada pessoa conta uma vez por ponto em cada dia, mesmo que passe o QR mais de uma vez. Só entra no check-in quem já foi credenciado.</p>
       </div>
 
       <div class="rel-secao" id="sec-atividades" hidden>

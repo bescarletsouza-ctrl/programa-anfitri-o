@@ -96,19 +96,37 @@ function render() {
   renderLog();
 }
 
-// Check-ins por ponto de controle: ÚNICOS por dia — cada pessoa conta 1 vez por ponto/dia, mesmo bipada várias vezes.
-// dia = "" soma os dias (cada dia com suas pessoas únicas).
-function checkinsPorPonto(dia) {
-  const unicos = new Map();   // ponto_id → Set("dia|participante")
-  acessosPontos.forEach((a) => {
-    if (a.acao !== "entrada") return;
-    const d = diaSP(a.at);
-    if (dia && d !== dia) return;
-    const s = unicos.get(a.ponto_id) || new Set();
-    s.add(`${d}|${a.participante_id}`);
-    unicos.set(a.ponto_id, s);
+// Controle de acesso por portão (ponto de controle): cada pessoa conta 1 vez por portão/dia, mesmo bipada várias
+// vezes. dia = "" soma os dias (cada dia com suas pessoas únicas).
+const entradasNosPontos = (dia) => acessosPontos.filter((a) => a.acao === "entrada" && (!dia || diaSP(a.at) === dia));
+function resumoPorPortao(dia) {
+  const por = new Map();   // ponto_id → { unicos: Set("dia|participante"), lidas }
+  entradasNosPontos(dia).forEach((a) => {
+    const s = por.get(a.ponto_id) || { unicos: new Set(), lidas: 0 };
+    s.unicos.add(`${diaSP(a.at)}|${a.participante_id}`);
+    s.lidas++;
+    por.set(a.ponto_id, s);
   });
-  return unicos;
+  return pontos.map((p) => {
+    const s = por.get(p.id);
+    const n = s?.unicos.size || 0;
+    return { id: p.id, nome: p.nome, ativo: p.ativo, pessoas: n, lidas: s?.lidas || 0, repetidas: (s?.lidas || 0) - n };
+  });
+}
+const diasComAcesso = () => [...new Set(entradasNosPontos("").map((a) => diaSP(a.at)))].sort().reverse();
+
+async function exportarPortoes() {
+  const dias = diaPonto ? [diaPonto] : diasComAcesso().reverse();
+  const linhas = dias.flatMap((d) => resumoPorPortao(d).filter((l) => l.lidas).map((l) => ({ ...l, dia: d })));
+  if (!linhas.length) { toast("Nada para exportar.", "erro"); return; }
+  await baixarXLSX("controle-de-acesso-por-portao.xlsx", linhas, [
+    { rotulo: "Dia", valor: (l) => dataBR(l.dia) },
+    { rotulo: "Portão", valor: (l) => l.nome },
+    { rotulo: "Pessoas (sem duplicação)", valor: (l) => l.pessoas },
+    { rotulo: "Entradas registradas", valor: (l) => l.lidas },
+    { rotulo: "Repetidas (não contam)", valor: (l) => l.repetidas },
+  ]);
+  toast("Arquivo gerado.", "ok");
 }
 
 // Credenciamento do evento: só as entradas fora de atividade (entrada em atividade é outra coisa).
@@ -130,23 +148,28 @@ function renderPontos() {
   const sec = el("sec-pontos");
   if (!pontos.length) { sec.hidden = true; return; }
   sec.hidden = false;
-  const dias = [...new Set(acessosPontos.filter((a) => a.acao === "entrada").map((a) => diaSP(a.at)))].sort().reverse();
-  if (diaPonto === null) diaPonto = dias.includes(diaSP(new Date().toISOString())) ? diaSP(new Date().toISOString()) : "";
+  const dias = diasComAcesso();
+  if (diaPonto === null && dias.length) diaPonto = dias[0];   // abre no dia mais recente com leitura
   if (diaPonto && !dias.includes(diaPonto)) diaPonto = "";
   el("rel-pontos-dia").innerHTML = `<option value="">Todos os dias</option>` +
     dias.map((d) => `<option value="${d}" ${d === diaPonto ? "selected" : ""}>${dataBR(d)}</option>`).join("");
   el("rel-pontos-dia").onchange = (e) => { diaPonto = e.target.value; renderPontos(); };
+  el("btn-exportar-pontos").onclick = exportarPortoes;
 
-  const unicos = checkinsPorPonto(diaPonto);
-  const linhas = pontos.map((p) => ({ nome: p.nome, n: unicos.get(p.id)?.size || 0, ativo: p.ativo }));
-  const max = Math.max(1, ...linhas.map((l) => l.n));
-  // sem linha de "Total": a mesma pessoa pode passar em vários pontos, então somar os pontos repetiria gente
-  el("rel-pontos").innerHTML = linhas
-    .map((l) => `<div class="rel-barra">
-        <span class="rel-barra-nome" title="${esc(l.nome)}">${esc(l.nome)}${l.ativo ? "" : " (inativo)"}</span>
-        <span class="rel-barra-trilha"><i style="width:${Math.round((l.n / max) * 100)}%"></i></span>
-        <span class="rel-barra-valor">${l.n}</span>
-      </div>`).join("") + conferenciaDoDia(diaPonto);
+  const linhas = resumoPorPortao(diaPonto);
+  const diferentes = new Set(entradasNosPontos(diaPonto).map((a) => a.participante_id)).size;
+  // a linha de baixo NÃO é a soma dos portões: quem passa em dois portões é uma pessoa só
+  el("rel-pontos").innerHTML = `<div class="tabela-wrap"><table class="tabela">
+      <thead><tr><th>Portão</th><th>Pessoas (sem duplicação)</th><th>Entradas registradas</th><th>Repetidas</th></tr></thead>
+      <tbody>${linhas.map((l) => `<tr data-portao="${l.id}">
+        <td>${esc(l.nome)}${l.ativo ? "" : ` <span class="cel-tenue">(inativo)</span>`}</td>
+        <td><strong style="font-size:1.25rem">${l.pessoas}</strong></td>
+        <td>${l.lidas}</td>
+        <td>${l.repetidas}</td>
+      </tr>`).join("")}</tbody>
+    </table></div>
+    <p style="margin:10px 0 0">Pessoas diferentes em todos os portões${diaPonto ? ` em ${dataBR(diaPonto)}` : ""}: <strong style="font-size:1.25rem">${diferentes}</strong></p>`
+    + conferenciaDoDia(diaPonto);
 }
 
 function renderAtividades() {
@@ -193,6 +216,7 @@ function renderKpis() {
     kpi(total, "Participantes") +
     kpi(presentes, "Presentes agora") +
     kpi(hoje, "Credenciados hoje") +
+    (pontos.length ? kpi(pessoas(entradasNosPontos(diaSP(new Date().toISOString()))), "Controle de acesso hoje") : "") +
     (temPreco ? kpi(brl(faturamentoInscrito), "Faturamento inscrito") + kpi(brl(faturamentoPresente), "Faturamento presente") : "") +
     kpi(ultimaHora, "Na última hora") +
     kpi(taxa + "%", "Taxa de presença");
