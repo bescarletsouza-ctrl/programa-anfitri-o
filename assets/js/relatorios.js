@@ -2,9 +2,9 @@
 // Relatórios de credenciamento — KPIs, presença por ingresso/tipo, check-ins
 // por hora e lista dos últimos check-ins. Tudo client-side, sem lib de gráfico.
 // =============================================================================
-import { iniciarPagina, esc, debounce, formatarData, toast, normalizarFaturamento } from "./ui.js";
-import { listParticipantes, listParticipantesAoVivo, listCheckins, listAtividades, listTiposIngresso, listPontos, listAcessosPontos } from "./supabase.js";
-import { baixarXLSX } from "./tabela.js";
+import { iniciarPagina, esc, debounce, formatarData, toast, normalizarFaturamento, abrirModal } from "./ui.js";
+import { listParticipantes, listParticipantesAoVivo, listCheckins, listAtividades, listTiposIngresso, listPontos, listAcessosPontos, listCamposPersonalizados } from "./supabase.js";
+import { baixarXLSX, colunasCamposExtras } from "./tabela.js";
 
 const _iniciando = iniciarPagina("relatorios");
 const el = (id) => document.getElementById(id);
@@ -36,6 +36,7 @@ const precoDaCategoria = (nome) => {
 _iniciando.then((ctx) => { if (ctx) carregar(ctx); });
 el("btn-atualizar").onclick = () => carregar();
 el("btn-exportar").onclick = exportar;
+el("btn-geral").onclick = modalRelatorioGeral;
 el("busca-log").addEventListener("input", debounce((e) => { buscaLog = e.target.value.trim().toLowerCase(); renderLog(); }, 200));
 el("toggle-faturamento-perfil").querySelectorAll("button").forEach((b) => {
   b.onclick = () => {
@@ -394,6 +395,99 @@ function renderLog() {
     })
     .join("");
 }
+/* ---- Relatório geral: uma linha por pessoa, com a presença em cada dia ---------------------------------------- */
+// Conta como presente no dia quem teve ENTRADA no credenciamento, em algum portão ou em alguma atividade.
+function presencasPorPessoa() {
+  const mapa = new Map();   // participante_id → { dias: Map(dia → [{at, onde}]), credenciadoEm, p }
+  const marcar = (r, onde, ehCredenciamento) => {
+    if (r.acao !== "entrada") return;
+    const m = mapa.get(r.participante_id) || { dias: new Map(), credenciadoEm: "", p: r.participante || {} };
+    const d = diaSP(r.at);
+    const passagens = m.dias.get(d) || [];
+    passagens.push({ at: r.at, onde });
+    m.dias.set(d, passagens);
+    if (ehCredenciamento && (!m.credenciadoEm || new Date(r.at) < new Date(m.credenciadoEm))) m.credenciadoEm = r.at;
+    mapa.set(r.participante_id, m);
+  };
+  checkins.forEach((c) => marcar(c, c.atividade_id ? `Atividade: ${nomeAtividade(c.atividade_id)}` : "Credenciamento", !c.atividade_id));
+  acessosPontos.forEach((a) => marcar(a, nomePonto(a.ponto_id), false));
+  return mapa;
+}
+// "Credenciamento 08:12; Inicio 09:01" — a primeira passagem do dia em cada lugar
+function ondePassou(passagens = []) {
+  const primeira = new Map();
+  [...passagens].sort((a, b) => new Date(a.at) - new Date(b.at)).forEach((x) => { if (!primeira.has(x.onde)) primeira.set(x.onde, x.at); });
+  return [...primeira].map(([onde, at]) => `${onde} ${hora(at)}`).join("; ");
+}
+function linhasDoRelatorioGeral(dias, incluirAusentes) {
+  const presencas = presencasPorPessoa();
+  const porId = new Map(participantes.map((p) => [p.id, p]));
+  // quem passou mas está desativado (fora da lista) também sai, com o que veio no próprio registro
+  presencas.forEach((m, id) => { if (!porId.has(id)) porId.set(id, { ...m.p, id, situacao: "Desativado" }); });
+  return [...porId.values()]
+    .map((p) => {
+      const m = presencas.get(p.id);
+      const presentes = dias.filter((d) => m?.dias.has(d)).length;
+      return { ...p, _m: m, _presentes: presentes };
+    })
+    .filter((l) => incluirAusentes || l._presentes > 0)
+    .sort((a, b) => (a.nome || "").localeCompare(b.nome || "", "pt-BR"));
+}
+function colunasDoRelatorioGeral(dias) {
+  const todos = dias.length === 1 ? "no dia" : `nos ${dias.length} dias`;
+  return [
+    { rotulo: "Nome", valor: (l) => l.nome || "" },
+    { rotulo: "E-mail", valor: (l) => l.email || "" },
+    { rotulo: "Telefone", valor: (l) => l.telefone || "" },
+    { rotulo: "Empresa", valor: (l) => l.empresa || "" },
+    { rotulo: "Categoria", valor: (l) => l.ingresso || "" },
+    { rotulo: "Tipo", valor: (l) => l.tipo || "" },
+    { rotulo: "Faturamento", valor: (l) => normalizarFaturamento(l.faturamento) || "" },
+    { rotulo: "Situação", valor: (l) => l.situacao || "Confirmado" },
+    { rotulo: "Código", valor: (l) => l.codigo || "" },
+    { rotulo: "Credenciado", valor: (l) => (l._m?.credenciadoEm ? "Sim" : "Não") },
+    { rotulo: "Credenciado em", valor: (l) => (l._m?.credenciadoEm ? `${dataBR(diaSP(l._m.credenciadoEm))} ${hora(l._m.credenciadoEm)}` : "") },
+    ...dias.flatMap((d) => [
+      { rotulo: dataBR(d), valor: (l) => (l._m?.dias.has(d) ? "Presente" : "Ausente") },
+      { rotulo: `${dataBR(d)} - onde passou`, valor: (l) => ondePassou(l._m?.dias.get(d)) },
+    ]),
+    { rotulo: "Dias presentes", valor: (l) => l._presentes },
+    { rotulo: `Presente ${todos}`, valor: (l) => (l._presentes === dias.length ? "Sim" : "Não") },
+  ];
+}
+// dias com movimento, do mais antigo pro mais novo, com quantas pessoas passaram em cada um
+function diasDoEvento() {
+  const n = new Map();
+  presencasPorPessoa().forEach((m) => m.dias.forEach((_, d) => n.set(d, (n.get(d) || 0) + 1)));
+  return [...n].sort((a, b) => a[0].localeCompare(b[0]));
+}
+
+function modalRelatorioGeral() {
+  const dias = diasDoEvento();
+  if (!dias.length) { toast("Ainda não há presença registrada neste evento.", "erro"); return; }
+  abrirModal({
+    titulo: "Exportar relatório geral",
+    textoConfirmar: "Exportar Excel",
+    corpoHtml: `
+      <p class="pagina-sub" style="margin:0 0 10px">Uma linha por pessoa, com a presença em cada dia marcado abaixo. Conta como presente quem teve entrada no credenciamento, em um portão ou em uma atividade. Desmarque dias de teste.</p>
+      ${dias.map(([d, q]) => `<label style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
+        <input type="checkbox" name="dia" value="${d}" checked style="width:auto" /> <span>${dataBR(d)} <span class="cel-tenue">(${q} pessoa(s))</span></span></label>`).join("")}
+      <label style="display:flex;gap:8px;align-items:center;margin-top:12px">
+        <input type="checkbox" name="ausentes" checked style="width:auto" /> <span>Incluir quem não veio em nenhum desses dias</span></label>`,
+    onConfirmar: async (form) => {
+      const escolhidos = [...form.querySelectorAll('[name="dia"]:checked')].map((x) => x.value);
+      if (!escolhidos.length) { toast("Marque pelo menos um dia.", "erro"); return false; }
+      const linhas = linhasDoRelatorioGeral(escolhidos, form.querySelector('[name="ausentes"]').checked);
+      const fixas = colunasDoRelatorioGeral(escolhidos);
+      const defs = await listCamposPersonalizados().catch(() => []);
+      const extras = colunasCamposExtras(linhas, defs, fixas.map((c) => c.rotulo));
+      await baixarXLSX("relatorio-geral-presenca.xlsx", linhas, [...fixas, ...extras]);
+      const emTodos = linhas.filter((l) => l._presentes === escolhidos.length).length;
+      toast(`Arquivo gerado: ${linhas.length} pessoa(s), ${emTodos} presente(s) em todos os dias marcados.`, "ok");
+    },
+  });
+}
+
 async function exportar() {
   const dados = logFiltrado();
   if (!dados.length) { toast("Nada para exportar.", "erro"); return; }
