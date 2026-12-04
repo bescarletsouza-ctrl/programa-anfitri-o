@@ -133,8 +133,11 @@ body.ck-app {
 
 /* ---- scanner ---- */
 .ck-scanner { position: relative; flex: 1; min-height: 0; background: #000; overflow: hidden; }
-#reader { width: 100%; height: 100%; }
-#reader video { width: 100% !important; height: 100% !important; object-fit: cover; display: block; }
+/* O vídeo NÃO pode ser esticado pra encher a tela: o leitor calcula a área de leitura pelo tamanho do elemento e,
+   com outra proporção, analisa o QR achatado (demora muito ou não lê). Fica na proporção da câmera, centralizado. */
+#reader { width: 100%; height: 100%; display: flex; flex-direction: column; justify-content: center; }
+#reader__scan_region { width: 100%; }
+#reader video { width: 100% !important; height: auto !important; display: block; }
 #reader img, #reader button, #reader select, #reader__dashboard, #reader__status_span, #qr-shaded-region { display: none !important; }
 #reader__scan_region { background: transparent !important; }
 

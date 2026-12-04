@@ -345,7 +345,13 @@ async function comOffline(op) {
 
 /* ---- cópia dos dados do evento no aparelho ---- */
 let timerSnapshot = null;
-function agendarSnapshot() { clearTimeout(timerSnapshot); timerSnapshot = setTimeout(salvarSnapshot, 1500); }
+// regravar tudo pesa em aparelho simples: no máximo uma vez a cada 5 s, mesmo com muitas leituras seguidas
+function agendarSnapshot() { if (!timerSnapshot) timerSnapshot = setTimeout(gravarSnapshotPendente, 5000); }
+async function gravarSnapshotPendente() {
+  if (!timerSnapshot) return;
+  clearTimeout(timerSnapshot); timerSnapshot = null;
+  await salvarSnapshot();
+}
 async function salvarSnapshot() {
   if (!evento) return;
   try {
@@ -386,6 +392,7 @@ async function recarregarTudo(silencioso, semSync) {
   if (!semSync && !estaOffline()) await sincronizar();
   await contarFila();
   if (estaOffline() || OFF.pendentes > 0) {
+    await gravarSnapshotPendente();   // o que acabou de ser lido não pode se perder ao reler a cópia
     const tem = await aplicarSnapshot();
     if (!tem && !participantes.length) toast("Este evento ainda não foi baixado neste aparelho. Conecte-se à internet uma vez.", "erro");
     renderTudo();
@@ -419,14 +426,14 @@ async function contarFila() {
   atualizarIndicadorRede();
   return f;
 }
-async function sincronizar() {
+// quieto = envio normal de uma leitura recém-feita: sem aviso e sem rebaixar os dados do evento a cada crachá
+async function sincronizar(quieto) {
   if (OFF.sincronizando || offlineManual() || navigator.onLine === false) return;
-  const fila = (await contarFila()).filter((o) => !o.falha);
-  if (!fila.length) return;
-  OFF.sincronizando = true;
-  atualizarIndicadorRede();
-  let enviados = 0, caiu = false;
+  OFF.sincronizando = true;   // marca antes de ler a fila, pra duas chamadas juntas não enviarem a mesma coisa
+  let fila = [], enviados = 0, caiu = false, recusados = 0;
   try {
+    fila = (await contarFila()).filter((o) => !o.falha);
+    atualizarIndicadorRede();
     for (const op of fila) {
       try {
         await comTimeout(EXEC[op.tipo](op), 20000);
@@ -436,6 +443,7 @@ async function sincronizar() {
         if (ehErroDeRede(e)) { OFF.semRede = true; caiu = true; break; }
         if (ehErroDeLogin(e)) { toast("Entre de novo para enviar os registros pendentes.", "erro"); break; }
         op.falha = String(e?.message || e).slice(0, 200);   // erro de verdade: guarda pra você ver e decidir
+        recusados++;
         await filaPut(op);
       }
     }
@@ -443,17 +451,22 @@ async function sincronizar() {
     OFF.sincronizando = false;
     await contarFila();
   }
+  if (recusados) toast(`${recusados} registro(s) não foram aceitos. Veja em Modo offline.`, "erro");
   if (enviados) {
     if (!caiu) OFF.semRede = false;
-    toast(`${enviados} registro(s) enviado(s).`, "ok");
-    if (OFF.pendentes === 0) recarregarTudo(true, true);   // traz o que os outros aparelhos fizeram
+    if (quieto && fila.length <= 3) {
+      if (!caiu && OFF.pendentes > 0) sincronizar(true);   // leituras feitas enquanto enviava
+    } else {
+      toast(`${enviados} registro(s) enviado(s).`, "ok");
+      if (OFF.pendentes === 0) recarregarTudo(true, true);   // traz o que os outros aparelhos fizeram
+    }
   }
   atualizarIndicadorRede();
 }
 
 window.addEventListener("online", () => { OFF.semRede = false; atualizarIndicadorRede(); sincronizar(); });
 window.addEventListener("offline", () => atualizarIndicadorRede());
-document.addEventListener("visibilitychange", () => { if (!document.hidden) sincronizar(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) gravarSnapshotPendente(); else sincronizar(); });
 setInterval(() => { if (OFF.pendentes > 0) sincronizar(); }, 20000);
 
 /* ---- indicador e tela "Modo offline" ---- */
@@ -593,10 +606,12 @@ async function carregarPontos() {
 const FMT_DIA = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" });
 const diaSP = (iso) => { try { return FMT_DIA.format(new Date(iso)); } catch { return ""; } };const hojeSP = () => diaSP(new Date().toISOString());
 // saldo de cada pessoa no ponto NO DIA: entradas − saídas (> 0 = está dentro). Só conta hoje.
+const diasCalculados = new WeakMap();   // converter a data de milhares de registros a cada leitura pesa no celular
+const diaDoAcesso = (a) => { let d = diasCalculados.get(a); if (!d) { d = diaSP(a.at); diasCalculados.set(a, d); } return d; };
 function saldosDoPonto(pontoId, dia = hojeSP()) {
   const m = new Map();
   acessos.forEach((a) => {
-    if (a.ponto_id !== pontoId || diaSP(a.at) !== dia) return;
+    if (a.ponto_id !== pontoId || diaDoAcesso(a) !== dia) return;
     m.set(a.participante_id, (m.get(a.participante_id) || 0) + (a.acao === "entrada" ? 1 : -1));
   });
   return m;
@@ -651,8 +666,31 @@ async function iniciarScanPonto() {
 // lê o QR no scanner (ou escolhe pelo nome) com um ponto de controle ativo
 function resultadoPonto(p, tom, texto) {
   if (tom !== "ok") navigator.vibrate?.([80, 60, 80]);
-  telaSucesso(p, null, { tom, texto });
-  setTimeout(retomar, tom === "ok" ? 1100 : 1600);
+  telaSucesso(p, null, { tom, texto, duracao: tom === "ok" ? 900 : 1600 });
+  setTimeout(retomar, tom === "ok" ? 600 : 1600);
+}
+
+// Grava no aparelho (fila) e envia por trás: o operador não fica esperando a internet pra ver o resultado.
+async function registrarEmSegundoPlano(op) {
+  await filaAdd(op);
+  OFF.pendentes++;
+  atualizarIndicadorRede();
+  agendarSnapshot();
+  sincronizar(true);
+}
+
+// Depois do verde, confere por trás se a pessoa foi bloqueada ou desativada em outro aparelho
+async function conferirDepois(p, pt) {
+  if (estaOffline()) return;
+  try {
+    const f = await comTimeout(buscarParticipantePorQR(p.codigo || p.id), 4000);
+    if (!f) return;
+    Object.assign(p, f);
+    const motivo = f.acesso_bloqueado ? "acesso bloqueado" : f.situacao === "Desativado" ? "participante desativado" : "";
+    if (!motivo) return;
+    navigator.vibrate?.([200, 100, 200, 100, 200]);
+    telaSucesso(f, null, { tom: "erro", texto: `ATENÇÃO: ${motivo}. A entrada em ${pt.nome} já foi registrada.`, duracao: 6000 });
+  } catch { /* sem rede: vale o que está no aparelho */ }
 }
 
 // Regras (a entrada num ponto é o CHECK-IN = controle de acesso; precisa ter sido credenciado antes):
@@ -674,10 +712,11 @@ async function registrarNoPonto(p) {
   }
   try {
     const op = novaOp("acesso", { ponto: pt.id, pid: p.id, acao: pt.acao, operador: operador(), nome: p.nome });
-    await comOffline(op);
+    await registrarEmSegundoPlano(op);
     acessos.unshift({ id: op.uid, ponto_id: pt.id, participante_id: p.id, acao: pt.acao, operador: op.operador, at: op.at,
       participante: { nome: p.nome, ingresso: p.ingresso, tipo: p.tipo, codigo: p.codigo } });
     resultadoPonto(p, "ok", pt.acao === "entrada" ? `Check-in em ${pt.nome}` : `Saída de ${pt.nome}`);
+    if (pt.acao === "entrada") conferirDepois(p, pt);
   } catch (e) {
     toast(e.message || "Falha ao registrar.", "erro");
     setTimeout(retomar, 1100);
@@ -1269,10 +1308,16 @@ async function abrirCamera() {
   if (camAtiva || !window.Html5Qrcode) return;
   el("cam-erro").hidden = true;
   try {
-    scanner = scanner || new Html5Qrcode("reader", { verbose: false });
+    // só QR (sem procurar os outros tipos de código) e, onde o aparelho tiver, o leitor nativo
+    scanner = scanner || new Html5Qrcode("reader", {
+      verbose: false,
+      formatsToSupport: [window.Html5QrcodeSupportedFormats.QR_CODE],
+      experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+    });
+    const areaDeLeitura = (largura, altura) => { const lado = Math.floor(Math.min(largura, altura) * 0.8); return { width: lado, height: lado }; };
     await scanner.start(
       { facingMode: "environment" },
-      { fps: 10, qrbox: { width: 236, height: 236 }, aspectRatio: 1 },
+      { fps: 15, qrbox: areaDeLeitura, disableFlip: true },
       onScan, () => {},
     );
     camAtiva = true;
@@ -1324,8 +1369,16 @@ async function tratarLeitura(texto) {
   let p = participantes.find((x) => (x.codigo && texto.includes(x.codigo)) || (x.id && texto.includes(x.id)));
   const comRede = !estaOffline() && OFF.pendentes === 0;   // com fila pendente a cópia local manda (o banco ainda não sabe)
   if (pontoModo) {
-    // controle de acesso: confere o cadastro mais novo no banco (credenciamento e bloqueio feitos em outro aparelho)
-    if (comRede) { try { const fresco = await comTimeout(buscarParticipantePorQR(texto), 2500); if (fresco) p = fresco; } catch {} }
+    // controle de acesso: quem já está certo no celular passa sem esperar a internet. Só consulta o banco na dúvida
+    // (não achou, está bloqueado ou ainda não consta credenciado: pode ter mudado em outro aparelho).
+    const naDuvida = !p || p.acesso_bloqueado || (pontoModo.acao === "entrada" && !(p.presente || entradaEvento(p)));
+    const bloqueioAindaNaFila = p?.acesso_bloqueado && OFF.pendentes > 0;
+    if (naDuvida && !estaOffline() && !bloqueioAindaNaFila) {
+      try {
+        const fresco = await comTimeout(buscarParticipantePorQR(texto), 1500);
+        if (fresco) p = p ? Object.assign(p, fresco) : fresco;
+      } catch {}
+    }
   } else if (!p && comRede) { try { p = await comTimeout(buscarParticipantePorQR(texto), 4000); } catch {} }
   el("mira-txt").textContent = "Aponte para o QR Code do crachá";
   if (!p && pontoModo) return resultadoPonto({ nome: "Crachá não reconhecido" }, "erro", "Não está na lista de participantes");
@@ -1745,7 +1798,8 @@ async function salvarConfig() {
 /* ---- atualização periódica dos check-ins ------------------------- */
 let buscandoCheckins = false;   // com internet lenta, não empilha uma busca em cima da outra
 setInterval(() => {
-  if (!buscandoCheckins && !document.hidden && evento && el("app").hidden === false && !estaOffline() && OFF.pendentes === 0) {
+  // nos portões não baixa o histórico de credenciamento (disputava a internet): quem estiver em dúvida é consultado na hora
+  if (!buscandoCheckins && !pontoModo && !document.hidden && evento && el("app").hidden === false && !estaOffline() && OFF.pendentes === 0) {
     buscandoCheckins = true;
     listCheckins().then((c) => { checkins = c; }).catch(() => {}).finally(() => { buscandoCheckins = false; });
   }
