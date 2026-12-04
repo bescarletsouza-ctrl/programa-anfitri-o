@@ -7,7 +7,7 @@ import { iniciarPagina, esc, icone, toast, confirmar, abrirModal, abrirGaveta, d
 import {
   listAtividades, listCheckins, listParticipantes, listParticipantesAoVivo, salvar, remover,
   registrarCheckin, inserirLote, removerCheckinsAtividade, listInscritosAtividades, removerInscritosAtividade,
-  listCamposPersonalizados,
+  listCamposPersonalizados, listEntradasPontosDesde,
 } from "./supabase.js";
 import { parsearTabela, lerXlsx, baixarXLSX, colunasCamposExtras } from "./tabela.js";
 
@@ -18,6 +18,7 @@ let atividades = [];
 let checkins = [];
 let participantes = [];
 let inscritos = [];   // lista de inscritos por atividade (0048)
+let entradasPontos = [];   // entradas de HOJE nos pontos de controle
 
 _iniciando.then((ctx) => { if (ctx) carregar(ctx); });
 el("btn-atualizar").onclick = () => carregar();
@@ -34,11 +35,12 @@ setInterval(async () => {
 // soMudancas: só a atualização automática usa (baixa apenas os participantes alterados)
 async function carregar(soMudancas) {
   try {
-    [atividades, checkins, participantes, inscritos] = await Promise.all([
+    [atividades, checkins, participantes, inscritos, entradasPontos] = await Promise.all([
       listAtividades(),
       listCheckins().catch(() => []),
       listParticipantesAoVivo(soMudancas === true).catch(() => participantes),
       listInscritosAtividades().catch(() => []),
+      listEntradasPontosDesde(new Date(inicioDeHoje()).toISOString()).catch(() => entradasPontos),
     ]);
     el("carregando").hidden = true;
     el("painel").hidden = false;
@@ -65,6 +67,30 @@ const hora = (iso) => {
     return new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
   } catch { return ""; }
 };
+
+/* ---- presença no EVENTO hoje -------------------------------------- */
+const FMT_DIA = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo" });
+function inicioDeHoje() { return Date.parse(`${FMT_DIA.format(new Date())}T00:00:00-03:00`); }
+
+// quem teve alguma ENTRADA hoje (credenciamento, ponto de controle ou atividade) → horário da primeira
+function presentesHoje() {
+  const desde = inicioDeHoje();
+  const primeira = new Map();
+  for (const lista of [checkins, entradasPontos]) {
+    for (const c of lista) {
+      if (c.acao !== "entrada") continue;
+      const t = Date.parse(c.at);
+      if (!(t >= desde)) continue;
+      const antes = primeira.get(c.participante_id);
+      if (!antes || t < Date.parse(antes)) primeira.set(c.participante_id, c.at);
+    }
+  }
+  return primeira;
+}
+
+const seloHoje = (presentes, pid) => (presentes.has(pid)
+  ? `<span class="badge badge-ok" title="Primeira entrada de hoje no evento">✓ Presente hoje · ${esc(hora(presentes.get(pid)))}</span>`
+  : `<span class="badge badge-alerta" title="Sem entrada hoje no credenciamento, nos pontos de controle ou em atividades">Sem registro hoje</span>`);
 
 function diaLabel(d) {
   if (!d) return "";
@@ -327,6 +353,7 @@ function renderLista() {
   const fora = !gavetaBusca ? [] : participantes
     .filter((p) => !idsInscritos.has(p.id) && `${p.nome} ${p.email || ""} ${p.codigo || ""} ${p.ingresso || ""} ${p.tipo || ""} ${situacaoDe(p)}`.toLowerCase().includes(gavetaBusca))
     .sort((a, b) => (a.nome || "").localeCompare(b.nome || "", "pt-BR"));
+  const noEvento = presentesHoje();
   const bloqueado = (pid) => !!participantes.find((x) => x.id === pid)?.acesso_bloqueado;
   const botaoEntrada = (pid, rotulo) => bloqueado(pid)
     ? `<span class="badge badge-erro">Acesso bloqueado</span>`
@@ -340,6 +367,7 @@ function renderLista() {
           ${seloSituacao(situacaoDe(p))}
           <span class="chip-cat">${esc(p.ingresso || p.tipo || "—")}</span>
           <span class="chip-codigo">${esc(p.codigo || "—")}</span>
+          ${seloHoje(noEvento, p.id)}
         </span>
       </div>
       <div class="checkin-item-acao" style="display:flex;gap:6px;flex-wrap:wrap">
@@ -364,7 +392,7 @@ function renderLista() {
     ? `<span class="checkin-ok">✓ no local desde ${esc(hora(l.desde)) || "hoje"}</span>`
     : l.estado === "saiu"
       ? `<span class="cel-tenue">saiu às ${esc(hora(l.saiu))}</span>`
-      : `<span class="cel-tenue">ainda não entrou</span>`;
+      : `<span class="cel-tenue">ainda não entrou na atividade</span>`;
 
   alvo.innerHTML = `<div id="ga-bar"></div>` + linhas
     .map((l) => `<label class="checkin-item" data-pid="${l.pid}" style="padding:10px 12px;cursor:pointer">
@@ -376,6 +404,7 @@ function renderLista() {
             ${seloSituacao(l.situacao)}
             ${l.categoria ? `<span class="chip-cat">${esc(l.categoria)}</span>` : ""}
             <span class="chip-codigo">${esc(l.codigo || "—")}</span>
+            ${seloHoje(noEvento, l.pid)}
             ${situacao(l)}
           </span>
         </span>
@@ -474,6 +503,7 @@ function renderAdd() {
   }
   fora.sort((a, b) => (a.nome || "").localeCompare(b.nome || "", "pt-BR"));
   const lista = fora.slice(0, 80);
+  const noEvento = presentesHoje();
 
   const atalhos = cats.length
     ? `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px">
@@ -497,6 +527,7 @@ function renderAdd() {
               ${seloSituacao(situacaoDe(p))}
               <span class="chip-cat">${esc(p.ingresso || p.tipo || "—")}</span>
               <span class="chip-codigo">${esc(p.codigo || "—")}</span>
+              ${seloHoje(noEvento, p.id)}
             </span>
           </span>
         </div>

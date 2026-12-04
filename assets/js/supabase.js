@@ -626,7 +626,13 @@ export const listAcessosPontos = (eid) =>
     .select("*, participante:participantes(nome, ingresso, tipo, codigo, email, empresa)")
     .eq("evento_id", ev(eid)).order("at", { ascending: false }).order("id"));
 
-// ---- Inserção IDEMPOTENTE (modo offline) ------------------------------------------------------------------
+// só as ENTRADAS nos pontos a partir de um horário (o necessário pra saber quem está no evento hoje, sem baixar o histórico)
+export const listEntradasPontosDesde = (desde, eid) =>
+  todasAsLinhas(() => supabase.from("acessos_pontos")
+    .select("id, participante_id, acao, at")
+    .eq("evento_id", ev(eid)).eq("acao", "entrada").gte("at", desde).order("id"));
+
+// ---- Inserção IDEMPOTENTE (modo offline)------------------------------------------------------------------
 // O app gera o id (uuid) e a hora (at) no celular, na hora em que a pessoa foi lida — mesmo sem internet. Reenviar a
 // mesma operação depois (queda no meio, timeout, sincronização repetida) não duplica: id repetido = já foi, segue.
 export async function inserirIdempotente(tabela, registro) {
