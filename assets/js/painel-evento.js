@@ -5,7 +5,9 @@
 // Tudo client-side, sem lib de gráfico.
 // =============================================================================
 import { iniciarPagina, esc, formatarData, normalizarFaturamento, ordenarFaixas } from "./ui.js";
-import { listParticipantes, listTiposIngresso, listCamposPersonalizados } from "./supabase.js";
+import { listParticipantes, listTiposIngresso, listCamposPersonalizados, getEvento } from "./supabase.js";
+import { eventoId } from "./evento.js";
+import { ultimoDiaDosGraficos, dataDoEventoBR } from "./periodo.js";
 
 const _iniciando = iniciarPagina("painel-evento");
 const el = (id) => document.getElementById(id);
@@ -13,6 +15,7 @@ const el = (id) => document.getElementById(id);
 let participantes = [];
 let tipos = [];
 let camposPersonalizados = [];
+let evento = null;
 
 const SITUACOES = ["Confirmado", "Pendente", "Fila de espera", "Pré-inscrito", "Desativado"];
 const situ = (p) => p.situacao || "Confirmado";
@@ -34,10 +37,11 @@ el("btn-atualizar").onclick = () => carregar();
 
 async function carregar() {
   try {
-    [participantes, tipos, camposPersonalizados] = await Promise.all([
+    [participantes, tipos, camposPersonalizados, evento] = await Promise.all([
       listParticipantes(),
       listTiposIngresso().catch(() => []),
       listCamposPersonalizados().catch(() => []),
+      getEvento(eventoId()).catch(() => evento),
     ]);
     el("carregando").hidden = true;
     el("painel").hidden = false;
@@ -149,11 +153,13 @@ function renderClusterTipoFaturamento(todos) {
 
 function renderDias(dados) {
   const dias = [];
-  const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
+  const ultimo = ultimoDiaDosGraficos(evento);   // evento encerrado: o gráfico para no último dia dele
   for (let i = 13; i >= 0; i--) {
-    const d = new Date(hoje); d.setDate(d.getDate() - i);
+    const d = new Date(ultimo.dia); d.setDate(d.getDate() - i);
     dias.push({ d, n: 0 });
   }
+  const sub = el("sub-dias");
+  if (sub) sub.textContent = ultimo.encerrado ? `(14 dias até o fim do evento, ${dataDoEventoBR(ultimo.iso)})` : "(últimos 14 dias)";
   dados.forEach((p) => {
     const t = new Date(p.created_at); t.setHours(0, 0, 0, 0);
     const slot = dias.find((x) => x.d.getTime() === t.getTime());

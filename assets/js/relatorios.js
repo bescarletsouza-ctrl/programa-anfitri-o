@@ -3,7 +3,9 @@
 // por hora e lista dos últimos check-ins. Tudo client-side, sem lib de gráfico.
 // =============================================================================
 import { iniciarPagina, esc, debounce, formatarData, toast, normalizarFaturamento, abrirModal } from "./ui.js";
-import { listParticipantes, listParticipantesAoVivo, listCheckins, listAtividades, listTiposIngresso, listPontos, listAcessosPontos, listCamposPersonalizados } from "./supabase.js";
+import { listParticipantes, listParticipantesAoVivo, listCheckins, listAtividades, listTiposIngresso, listPontos, listAcessosPontos, listCamposPersonalizados, getEvento } from "./supabase.js";
+import { eventoId } from "./evento.js";
+import { ultimoDiaDosGraficos, dataDoEventoBR } from "./periodo.js";
 import { baixarXLSX, colunasCamposExtras } from "./tabela.js";
 
 const _iniciando = iniciarPagina("relatorios");
@@ -16,6 +18,7 @@ let tipos = [];
 let pontos = [];          // pontos de controle (0047)
 let acessosPontos = [];   // entradas/saídas nos pontos (check-in = controle de acesso)
 let diaPonto = null;      // null = ainda não escolhido; "" = todos os dias; senão AAAA-MM-DD
+let evento = null;
 let buscaLog = "";
 let modoFaturamentoPerfil = "inscritos";
 
@@ -57,9 +60,10 @@ setInterval(async () => {
 // soMudancas: só a atualização automática usa (baixa apenas os participantes alterados)
 async function carregar(soMudancas) {
   try {
-    [participantes, checkins, atividades, tipos, pontos, acessosPontos] = await Promise.all([
+    [participantes, checkins, atividades, tipos, pontos, acessosPontos, evento] = await Promise.all([
       listParticipantesAoVivo(soMudancas === true), listCheckins(), listAtividades().catch(() => []), listTiposIngresso().catch(() => []),
       listPontos().catch(() => []), listAcessosPontos().catch(() => []),   // sem a migração 0047 simplesmente não aparece
+      getEvento(eventoId()).catch(() => evento),
     ]);
     participantes = participantes.filter((p) => p.situacao !== "Desativado");
     el("carregando").hidden = true;
@@ -78,7 +82,6 @@ const hora = (iso) => {
     return new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit" }).format(new Date(iso));
   } catch { return ""; }
 };
-const hoje0 = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
 const nomeAtividade = (id) => (id && atividades.find((a) => a.id === id)?.nome) || "Credenciamento";
 const nomePonto = (id) => pontos.find((p) => p.id === id)?.nome || "Ponto removido";
 const FMT_DIA = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit" });
@@ -175,7 +178,8 @@ function renderPontos() {
   if (!pontos.length) { sec.hidden = true; return; }
   sec.hidden = false;
   const dias = diasComAcesso();
-  if (diaPonto === null && dias.length) diaPonto = dias[0];   // abre no dia mais recente com leitura
+  // abre no dia mais recente com leitura que seja do evento (leitura feita depois do término não vira o padrão)
+  if (diaPonto === null && dias.length) diaPonto = dias.find((d) => d <= ultimoDiaDosGraficos(evento).iso) || dias[0];
   if (diaPonto && !dias.includes(diaPonto)) diaPonto = "";
   el("rel-pontos-dia").innerHTML = `<option value="">Todos os dias</option>` +
     dias.map((d) => `<option value="${d}" ${d === diaPonto ? "selected" : ""}>${dataBR(d)}</option>`).join("");
@@ -220,10 +224,12 @@ function renderAtividades() {
 function renderKpis() {
   const total = participantes.length;
   const presentes = participantes.filter((p) => p.presente).length;
-  const t0 = hoje0().getTime();
   const agora = Date.now();
   const entradas = credenciamentos();
-  const hoje = pessoas(entradas.filter((c) => new Date(c.at).getTime() >= t0));
+  // evento encerrado: os números "do dia" ficam parados no último dia dele
+  const { iso: diaRef, encerrado } = ultimoDiaDosGraficos(evento);
+  const quando = encerrado ? `em ${dataDoEventoBR(diaRef).slice(0, 5)}` : "hoje";
+  const hoje = pessoas(entradas.filter((c) => diaSP(c.at) === diaRef));
   const ultimaHora = pessoas(entradas.filter((c) => agora - new Date(c.at).getTime() <= 3600000));
   const taxa = total ? Math.round((presentes / total) * 100) : 0;
 
@@ -237,8 +243,8 @@ function renderKpis() {
   el("kpis").innerHTML =
     kpi(total, "Participantes") +
     kpi(presentes, "Presentes agora") +
-    kpi(hoje, "Credenciados hoje") +
-    (pontos.length ? kpi(pessoas(entradasNosPontos(diaSP(new Date().toISOString()))), "Controle de acesso hoje") : "") +
+    kpi(hoje, `Credenciados ${quando}`) +
+    (pontos.length ? kpi(pessoas(entradasNosPontos(diaRef)), `Controle de acesso ${quando}`) : "") +
     (temPreco ? kpi(brl(faturamentoInscrito), "Faturamento inscrito") + kpi(brl(faturamentoPresente), "Faturamento presente") : "") +
     kpi(ultimaHora, "Na última hora") +
     kpi(taxa + "%", "Taxa de presença");
@@ -250,14 +256,18 @@ function renderDias() {
     el("rel-dias").innerHTML = `<p class="pagina-sub" style="margin:auto">Nenhum credenciamento registrado ainda.</p>`;
     return;
   }
-  const hoje = hoje0();
+  const ultimo = ultimoDiaDosGraficos(evento).dia;
   const MAX_DIAS = 30;
   let primeiro = new Date(Math.min(...entradas.map((c) => new Date(c.at).getTime())));
   primeiro.setHours(0, 0, 0, 0);
-  if ((hoje - primeiro) / 86400000 > MAX_DIAS) primeiro = new Date(hoje.getTime() - MAX_DIAS * 86400000);
+  if ((ultimo - primeiro) / 86400000 > MAX_DIAS) primeiro = new Date(ultimo.getTime() - MAX_DIAS * 86400000);
 
   const dias = [];
-  for (let d = new Date(primeiro); d <= hoje; d.setDate(d.getDate() + 1)) dias.push({ d: new Date(d), n: 0, quem: new Set() });
+  for (let d = new Date(primeiro); d <= ultimo; d.setDate(d.getDate() + 1)) dias.push({ d: new Date(d), n: 0, quem: new Set() });
+  if (!dias.length) {   // só há registros depois do término: confira as datas do evento
+    el("rel-dias").innerHTML = `<p class="pagina-sub" style="margin:auto">Nenhum credenciamento até o fim do evento. Confira as datas em Configurações.</p>`;
+    return;
+  }
   entradas.forEach((c) => {
     const t = new Date(c.at); t.setHours(0, 0, 0, 0);
     const slot = dias.find((x) => x.d.getTime() === t.getTime());
@@ -274,13 +284,15 @@ function renderDias() {
 }
 
 function renderHoras() {
-  const t0 = hoje0().getTime();
+  const { iso: diaRef, encerrado } = ultimoDiaDosGraficos(evento);
+  const sub = el("rel-horas").closest("details")?.querySelector(".rel-secao-sub");
+  if (sub) sub.textContent = encerrado ? `(${dataDoEventoBR(diaRef)}, último dia do evento)` : "(hoje)";
   const porHora = Array(24).fill(0);
   // cada pessoa entra uma vez, na hora da primeira leitura do dia (a lista vem da mais nova pra mais antiga)
   const primeira = new Map();
   credenciamentos().forEach((c) => {
     const d = new Date(c.at);
-    if (d.getTime() >= t0 && !(primeira.get(c.participante_id) <= d)) primeira.set(c.participante_id, d);
+    if (diaSP(c.at) === diaRef && !(primeira.get(c.participante_id) <= d)) primeira.set(c.participante_id, d);
   });
   primeira.forEach((d) => porHora[d.getHours()]++);
   const max = Math.max(1, ...porHora);

@@ -8,6 +8,7 @@ import {
 import { eventoId } from "./evento.js";
 import { APP } from "./config.js";
 import { multiSelect, valoresDe, casa } from "./multiselect.js";
+import { ultimoDiaDosGraficos, dataDoEventoBR } from "./periodo.js";
 
 const _iniciando = iniciarPagina("painel");
 
@@ -114,8 +115,8 @@ const DIAS_JANELA_APLICACOES = 14;
 
 function renderAplicacoesDiarias() {
   const todos = dados.convidados;
-  const hoje = new Date();
-  hoje.setHours(0, 0, 0, 0);
+  // evento encerrado: o gráfico para no último dia dele (e não há mais ritmo a cumprir)
+  const { dia: ultimo, iso: ultimoIso, encerrado } = ultimoDiaDosGraficos(dados.evento);
 
   const chaveDia = (d) => d.toISOString().slice(0, 10);
   const recebidasPorDia = new Map();
@@ -130,10 +131,10 @@ function renderAplicacoesDiarias() {
 
   const dias = [];
   for (let i = DIAS_JANELA_APLICACOES - 1; i >= 0; i--) {
-    const d = new Date(hoje);
+    const d = new Date(ultimo);
     d.setDate(d.getDate() - i);
     const k = chaveDia(d);
-    dias.push({ data: d, recebidas: recebidasPorDia.get(k) || 0, aprovadas: aprovadasPorDia.get(k) || 0, hoje: i === 0 });
+    dias.push({ data: d, recebidas: recebidasPorDia.get(k) || 0, aprovadas: aprovadasPorDia.get(k) || 0, hoje: i === 0 && !encerrado });
   }
 
   const recebidoTotal = todos.length;
@@ -144,9 +145,9 @@ function renderAplicacoesDiarias() {
   const dataEventoStr = dados.evento?.data_evento;
   const faltam = Math.max(0, metaTotal - aprovadoTotal);
   let ritmo = null, diasRestantes = null;
-  if (metaTotal > 0 && dataEventoStr) {
+  if (metaTotal > 0 && dataEventoStr && !encerrado) {
     const dataEvento = new Date(dataEventoStr + "T00:00:00");
-    diasRestantes = Math.max(0, Math.round((dataEvento - hoje) / 86400000));
+    diasRestantes = Math.max(0, Math.round((dataEvento - ultimo) / 86400000));   // aqui "ultimo" é hoje
     ritmo = diasRestantes > 0 ? Math.ceil(faltam / diasRestantes) : faltam;
   }
 
@@ -194,6 +195,8 @@ function renderAplicacoesDiarias() {
     ? `${recebidoTotal} recebidas · ${aprovadoTotal} de ${metaTotal} aprovadas · defina a data do evento em Configurações para ver o ritmo necessário.`
     : faltam === 0
     ? `Meta batida! ${aprovadoTotal} de ${metaTotal} aprovadas (${recebidoTotal} recebidas no total).`
+    : encerrado
+    ? `${recebidoTotal} recebidas · ${aprovadoTotal} de ${metaTotal} aprovadas · evento encerrado em ${dataDoEventoBR(ultimoIso)}.`
     : `${recebidoTotal} recebidas · ${aprovadoTotal} de ${metaTotal} aprovadas · faltam ${faltam} em ${diasRestantes} dia${diasRestantes === 1 ? "" : "s"}.`;
 }
 

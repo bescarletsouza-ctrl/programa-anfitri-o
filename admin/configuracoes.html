@@ -38,8 +38,11 @@
             <div class="cfg-campos-2">
               <label class="campo"><span>Nome do evento *</span>
                 <input class="input" name="nome" required /></label>
-              <label class="campo"><span>Data</span>
+              <label class="campo"><span>Data de início</span>
                 <input class="input" name="data_evento" type="date" /></label>
+              <label class="campo" id="campo-data-fim" hidden><span>Data de término</span>
+                <input class="input" name="data_fim" type="date" />
+                <span class="cel-tenue" style="font-size:.72rem">Os gráficos diários param neste dia. Vazio = evento de um dia só.</span></label>
               <label class="campo"><span>Local</span>
                 <input class="input" name="local" /></label>
               <label class="campo"><span>Meta de confirmados</span>

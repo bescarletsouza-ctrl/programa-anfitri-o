@@ -42,6 +42,9 @@ async function carregar() {
       "texto_em_analise", "texto_aprovado", "texto_recusado"];
     textos.forEach((k) => { if (form[k]) form[k].value = config[k] || ""; });
     if (form.data_evento) form.data_evento.value = config.data_evento || "";
+    // a coluna vem da migração 0057; sem ela o campo fica escondido (e não vai no salvar)
+    const temDataFim = "data_fim" in config && !!form.data_fim;
+    if (temDataFim) { el("campo-data-fim").hidden = false; form.data_fim.value = config.data_fim || ""; }
     form.meta_confirmados.value = config.meta_confirmados ?? 0;
     if (form.tema_convite) form.tema_convite.value = config.tema_convite || "";
     // a coluna vem da migração 0041; sem ela o campo fica escondido (e não vai no salvar)
@@ -58,7 +61,12 @@ async function carregar() {
           meta_confirmados: Number(form.meta_confirmados.value) || 0,
           tema_convite: form.tema_convite?.value || null,
         };
-        if (temMarcosVisiveis) patch.marcos_visiveis = Number(form.marcos_visiveis.value) > 0 ? Math.floor(Number(form.marcos_visiveis.value)) : null;
+        if (temDataFim) {
+          patch.data_fim = form.data_fim.value || null;
+          if (patch.data_fim && !patch.data_evento) { toast("Informe também a data de início.", "erro"); return; }
+          if (patch.data_fim && patch.data_fim < patch.data_evento) { toast("A data de término não pode ser antes da data de início.", "erro"); return; }
+        }
+        if (temMarcosVisiveis) patch.marcos_visiveis =Number(form.marcos_visiveis.value) > 0 ? Math.floor(Number(form.marcos_visiveis.value)) : null;
         ["subtitulo_convite", "texto_confirmacao", "texto_em_analise", "texto_aprovado", "texto_recusado"]
           .forEach((k) => { if (form[k]) patch[k] = form[k].value.trim() || null; });
         const salvo = await salvarEvento(patch);

@@ -4,6 +4,7 @@
 // faturamento e anfitriões de todo o histórico. Gráficos em CSS, sem lib.
 // =============================================================================
 import { iniciarPagina, esc, formatarData, abrirModal, toast } from "./ui.js";
+import { dataDoEventoBR } from "./periodo.js";
 import {
   listEventos, listParticipantesTodos, listCheckinsTodos,
   listAnfitrioesTodos, listTiposIngressoTodos,
@@ -222,7 +223,7 @@ function renderEventos() {
     const pct = ins ? Math.round((pres / ins) * 100) : 0;
     return `<tr>
       <td><strong>${esc(ev.nome)}</strong>${ev.local ? `<span class="cel-tenue"> · ${esc(ev.local)}</span>` : ""}</td>
-      <td>${ev.data_evento ? esc(formatarData(ev.data_evento)) : "—"}</td>
+      <td>${ev.data_evento ? esc(dataDoEventoBR(ev.data_evento)) : "—"}</td>
       <td class="num">${ins}</td>
       <td class="num">${pres}</td>
       <td class="num">${ins - pres}</td>

@@ -2,13 +2,15 @@
 // Tela de escolha de evento — abrir, criar, editar ou excluir um evento.
 // Não usa iniciarPagina (não exige evento selecionado).
 // =============================================================================
-import { esc, formatarData, abrirModal, toast, icone } from "./ui.js";
+import { esc, abrirModal, toast, icone } from "./ui.js";
+import { dataDoEventoBR } from "./periodo.js";
 import { listEventos, criarEvento, salvarEventoPorId, excluirEvento, listarOrgs, meusAcessosEventos, eventosDoNivel } from "./supabase.js";
 import { definirEvento, eventoId, sairEvento } from "./evento.js";
 import { exigirLogin, contexto, sair, planoBloqueado, ehAgente } from "./auth.js";
 
 const el = (id) => document.getElementById(id);
 let CTX = null;
+let temDataFim = true;   // a coluna vem da migração 0057; sem ela o campo "Data de término" não aparece
 
 el("btn-criar").innerHTML = icone("mais") + "Criar evento";
 el("btn-criar").onclick = modalCriar;
@@ -25,6 +27,7 @@ async function carregar() {
   try {
     // quem foi restringido só vê aqui os eventos em que tem "Gestão" (o credenciamento é do app de check-in)
     let eventos = await listEventos();
+    if (eventos.length) temDataFim = "data_fim" in eventos[0];
     if (ehAgente(CTX)) eventos = eventosDoNivel(eventos, await meusAcessosEventos(), "gestao");
     el("carregando").hidden = true;
     el("btn-criar").hidden = false;
@@ -45,7 +48,7 @@ function renderLista(eventos) {
   el("lista").innerHTML = eventos
     .map((e) => {
       const partes = [
-        e.data_evento ? formatarData(e.data_evento) : null,
+        e.data_evento ? dataDoEventoBR(e.data_evento) + (e.data_fim && e.data_fim !== e.data_evento ? ` a ${dataDoEventoBR(e.data_fim)}` : "") : null,
         e.local || null,
       ].filter(Boolean).join(" · ");
       return `<div class="evento-card ${e.id === atual ? "atual" : ""}">
@@ -80,11 +83,21 @@ const camposHtml = (e = {}) => `
   <label class="campo"><span>Nome do evento *</span>
     <input class="input" name="nome" required value="${esc(e.nome || "")}"
       placeholder="Ex: Imersão São Paulo — Março/2026" /></label>
-  <label class="campo"><span>Data</span>
+  <label class="campo"><span>Data de início</span>
     <input class="input" name="data_evento" type="date" value="${esc(e.data_evento || "")}" /></label>
+  ${temDataFim ? `<label class="campo"><span>Data de término (vazio = um dia só)</span>
+    <input class="input" name="data_fim" type="date" value="${esc(e.data_fim || "")}" /></label>` : ""}
   <label class="campo"><span>Local</span>
     <input class="input" name="local" value="${esc(e.local || "")}"
       placeholder="Ex: Alphaville, São Paulo" /></label>`;
+
+// término sem início, ou antes dele, não vale
+function datasOk(f) {
+  if (!f.data_fim) return true;
+  if (!f.data_evento) { toast("Informe também a data de início.", "erro"); return false; }
+  if (f.data_fim < f.data_evento) { toast("A data de término não pode ser antes da data de início.", "erro"); return false; }
+  return true;
+}
 
 async function modalCriar() {
   const bloqueio = planoBloqueado(CTX);
@@ -112,9 +125,16 @@ async function modalCriar() {
       const f = Object.fromEntries(new FormData(form));
       const orgId = f.org_id || CTX?.org?.id || null;
       if (!orgId) { toast("Sem organização vinculada à sua conta.", "erro"); return false; }
+      if (!datasOk(f)) return false;
       const id = await criarEvento(f.nome.trim(), orgId, f.data_evento || null, f.local.trim() || null);
       definirEvento(id, f.nome.trim());
-      toast("Evento criado.", "ok");
+      // o evento já existe: se só o término falhar, avisa e segue (um novo clique criaria outro evento)
+      try {
+        if (f.data_fim) await salvarEventoPorId(id, { data_fim: f.data_fim });
+        toast("Evento criado.", "ok");
+      } catch {
+        toast("Evento criado, mas a data de término não foi salva. Preencha em Configurações.", "erro");
+      }
       location.href = "index.html";
     },
   });
@@ -129,10 +149,12 @@ function modalEditar(e) {
     onConfirmar: async (form) => {
       const f = Object.fromEntries(new FormData(form));
       const nome = f.nome.trim();
+      if (!datasOk(f)) return false;
       await salvarEventoPorId(e.id, {
         nome,
         data_evento: f.data_evento || null,
         local: f.local.trim() || null,
+        ...("data_fim" in f ? { data_fim: f.data_fim || null } : {}),
       });
       if (eventoId() === e.id) definirEvento(e.id, nome); // atualiza o rótulo no menu
       toast("Evento atualizado.", "ok");
