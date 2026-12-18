@@ -58,7 +58,7 @@ const CONECTORES = {
     gatilhosPadrao: ["participante.criado"],
     campos: [
       { k: "_url", rotulo: "URL de Postback da entrega", ex: "https://suaescola.cademi.com.br/api/postback/custom", req: true },
-      { k: "token", rotulo: "Token da entrega", tipo: "password", req: true },
+      { k: "token", rotulo: "Token da entrega (só se a entrega tiver)", tipo: "password" },
       { k: "produto_id", rotulo: "ID do Produto (o da entrega)", ex: "AplicacaoAprovada — igual ao cadastrado na entrega, com as mesmas maiúsculas", req: true },
       { k: "produto_nome", rotulo: "Nome do produto (opcional)", ex: "Se vazio, vai o nome do evento" },
     ],

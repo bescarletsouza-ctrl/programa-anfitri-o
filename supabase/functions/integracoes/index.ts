@@ -67,9 +67,10 @@ function montar(intg: Record<string, unknown>, gatilho: string, dados: Record<st
   if (intg.tipo === "conector" && prov === "cademi") {
     const url = String(intg.url || "");
     const p = dados.participante as Record<string, string> | undefined;
-    if (!url || !cfg.token || !cfg.produto_id || !p?.email) return null;
+    if (!url || !cfg.produto_id || !p?.email) return null;
     const corpo = {
-      token: cfg.token,
+      // o token só existe em alguns gateways da Cademí: se a entrega não tem, não vai no corpo
+      ...(cfg.token ? { token: cfg.token } : {}),
       codigo: "we-" + String(dados.participante_id || p.email),
       status: "aprovado",
       produto_id: cfg.produto_id,
@@ -155,7 +156,7 @@ async function entregar(sb: ReturnType<typeof createClient>, intg: Record<string
       if (!m) {
         reg.ok = false;
         reg.erro = String(intg.provedor) === "cademi"
-          ? "Faltou algo para enviar à Cademí: endereço, token, ID do produto ou o e-mail da pessoa."
+          ? "Faltou algo para enviar à Cademí: endereço, ID do produto ou o e-mail da pessoa."
           : "Configuração incompleta.";
       }
       else {
