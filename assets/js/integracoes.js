@@ -392,10 +392,48 @@ function modalEntrada(row) {
 // Quem foi afetado: o participante (ou convidado) que seguiu no corpo enviado.
 function pessoaDoLog(e) {
   const d = e.payload || {};
+  // ENTRADA (webhook-in): o corpo que chegou fica em "recebido" (nos mesmos lugares que a função procura)
+  if (d.recebido && typeof d.recebido === "object") {
+    const b = d.recebido;
+    const escopos = [b, b._guru, b._hubla, b.data, b.buyer, b.customer, b.contact, b.order, b.comprador, b.participante]
+      .filter((x) => x && typeof x === "object");
+    const acha = (...chaves) => {
+      for (const esc of escopos) for (const k of chaves) if (typeof esc[k] === "string" && esc[k].trim()) return esc[k].trim();
+      return "";
+    };
+    return {
+      nome: acha("nome", "name", "full_name", "buyer_name", "first_name"),
+      email: acha("email", "e-mail", "buyer_email", "email_address", "mail"),
+      telefone: acha("telefone", "phone", "celular", "whatsapp", "mobile", "phone_number"),
+    };
+  }
   const p = d.participante || d.convidado || d;
   const nome = typeof p?.nome === "string" ? p.nome : "";
   const email = typeof p?.email === "string" ? p.email : "";
   return { nome, email, telefone: typeof p?.telefone === "string" ? p.telefone : "" };
+}
+
+// ENTRADA → SAÍDA: o que as integrações de saída responderam quando alguém novo entrou (ex.: área de membros)
+function avisoSaida(s) {
+  if (!s) return "";
+  if (!s.ok) return ` · aviso às integrações de saída FALHOU${s.status ? " (" + s.status + ")" : ""}${s.erro ? ": " + s.erro : ""}`;
+  if (!s.disparadas) return " · nenhuma integração de saída assina “Participante criado”";
+  const falhas = (s.entregas || []).filter((x) => !x.ok);
+  return falhas.length
+    ? ` · saída: ${falhas.length} de ${s.disparadas} falhou (${falhas.map((x) => [x.status, x.erro].filter(Boolean).join(" ")).join("; ")})`
+    : ` · saída: ${s.disparadas} enviada(s) com sucesso`;
+}
+
+// ENTRADA: o que a plataforma fez com o envio (responder OK não quer dizer que entrou alguém novo)
+function oQueAconteceu(e) {
+  const r = e.payload?.resultado;
+  if (!r?.acao) return "";
+  const cod = r.codigo ? ` (${r.codigo})` : "";
+  if (r.acao === "criado") return `Participante novo criado${cod}${avisoSaida(r.saida)}`;
+  if (r.acao === "atualizado") return `Já existia: cadastro atualizado${cod}`;
+  if (r.acao === "ignorado") return `Ignorado: ${r.motivo || "sem motivo informado"}`;
+  if (r.acao === "origem_atualizada") return `Só origem do lead (${r.atualizados} atualizado(s)): não cria participante`;
+  return r.acao;
 }
 
 function renderLog() {
@@ -412,7 +450,7 @@ function renderLog() {
       <td>${p.nome || p.email ? `${esc(p.nome || "—")}<div class="cel-tenue" style="font-size:.74rem">${esc(p.email)}</div>` : `<span class="cel-tenue">—</span>`}</td>
       <td>${e.ok
         ? `<span class="badge badge-ok">OK${e.status ? " " + e.status : ""}</span>`
-        : `<span class="badge badge-erro">Falhou${e.status ? " " + e.status : ""}</span>`}</td>
+        : `<span class="badge badge-erro">Falhou${e.status ? " " + e.status : ""}</span>`}${oQueAconteceu(e) ? `<div class="cel-tenue" style="font-size:.74rem">${esc(oQueAconteceu(e))}</div>` : ""}</td>
     </tr>`;
   }).join("");
   el("linhas-log").querySelectorAll("tr[data-log]").forEach((tr) => {
@@ -433,7 +471,9 @@ function detalheDoLog(e, nomeDe) {
       ${linha("Pessoa", p.nome || p.email || p.telefone
         ? esc([p.nome, p.email, p.telefone].filter(Boolean).join(" · ")) : `<span class="cel-tenue">Não consta no registro.</span>`)}
       ${linha("Resultado", `${e.ok ? "OK" : "Falhou"}${e.status ? " (código " + e.status + ")" : ""}`)}
-      ${e.erro ? linha("Resposta do destino", `<pre style="white-space:pre-wrap;word-break:break-word;margin:0;font-size:.8rem">${esc(e.erro)}</pre>`) : ""}`,
+      ${oQueAconteceu(e) ? linha("O que aconteceu", esc(oQueAconteceu(e))) : ""}
+      ${e.payload?.recebido ? linha("Dados recebidos", `<pre style="white-space:pre-wrap;word-break:break-word;margin:0;font-size:.75rem;max-height:220px;overflow:auto">${esc(JSON.stringify(e.payload.recebido, null, 2).slice(0, 4000))}</pre>`) : ""}
+      ${e.erro ? linha("Resposta do destino",`<pre style="white-space:pre-wrap;word-break:break-word;margin:0;font-size:.8rem">${esc(e.erro)}</pre>`) : ""}`,
     aoMontar: (fundo) => fundo.querySelector(".rodape [data-fechar]")?.remove(),
   });
 }

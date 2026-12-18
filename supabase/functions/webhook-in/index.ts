@@ -14,6 +14,9 @@
 // "Mover para a etapa" fixo na origem (config.etapa_destino). Quem já existe só
 // troca de etapa; quem não existe é criado já nela.
 //
+// Quem é CRIADO por aqui também dispara o gatilho "Participante criado" das integrações de saída do evento
+// (resultado.saida no histórico mostra o que cada uma respondeu). Exige a função "integracoes" publicada.
+//
 // Deploy:  supabase functions deploy webhook-in
 // =============================================================================
 // "npm:" é resolvido pelo próprio Supabase (não depende do esm.sh, que às vezes dá
@@ -256,6 +259,32 @@ function extrairHubla(body: Record<string, unknown>): Record<string, unknown> | 
     status: invoice.status || "",
     produtoId: produto.id || "",
   };
+}
+
+// Avisa as integrações de SAÍDA do evento (ex.: liberar o acesso na área de membros) quando entra gente nova por aqui,
+// como a plataforma já faz ao cadastrar um participante na tela. Reaproveita a função "integracoes" (mesmos webhooks,
+// conectores e histórico). Nunca derruba a entrada: qualquer falha só volta como resumo pra aparecer no histórico.
+export async function avisarSaida(eventoId: string, gatilho: string, dados: Record<string, unknown>) {
+  try {
+    const chave = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "";
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 12000);
+    const r = await fetch(`${Deno.env.get("SUPABASE_URL")}/functions/v1/integracoes`, {
+      method: "POST", signal: ctrl.signal,
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${chave}`, apikey: chave },
+      body: JSON.stringify({ evento_id: eventoId, gatilho, dados }),
+    });
+    clearTimeout(t);
+    const j = await r.json().catch(() => ({})) as Record<string, unknown>;
+    if (!r.ok) return { ok: false, status: r.status, erro: String(j.erro || j.message || "").slice(0, 200) };
+    const entregas = (Array.isArray(j.entregas) ? j.entregas : []) as { ok?: boolean; status?: number; erro?: string }[];
+    return {
+      ok: true, disparadas: Number(j.disparadas) || 0,
+      entregas: entregas.map((x) => ({ ok: !!x.ok, status: x.status ?? null, erro: x.erro ? String(x.erro).slice(0, 200) : undefined })),
+    };
+  } catch (e) {
+    return { ok: false, erro: String((e as Error)?.message || e).slice(0, 200) };
+  }
 }
 
 Deno.serve(async (req) => {
@@ -546,7 +575,15 @@ Deno.serve(async (req) => {
         r = await sb.from("participantes").insert(reg).select("id, codigo").single();
       }
       if (r.error) { await logar(500, false, r.error.message); return json({ erro: r.error.message }, 500); }
-      resultado = { acao: "criado", ...r.data, tipo: reg.tipo, ingresso: ingresso || null, situacao: situacaoNova, etapa: etapaDestino?.nome, etapa_ignorada: etapaIgnorada || undefined, email_ja_existia_com_outro_nome: emailJaExistiaComOutroNome || undefined, pagamento, valor_pago: reg.valor_pago ?? null, valor_origem: valorInfo.caminho || null };
+      // quem acabou de entrar vai pras integrações de saída (gatilho "Participante criado")
+      const saida = await avisarSaida(eventoId, "participante.criado", {
+        participante_id: r.data.id,
+        participante: {
+          nome: reg.nome, email: reg.email ?? null, telefone: reg.telefone ?? null, empresa: reg.empresa ?? null,
+          ingresso: reg.ingresso ?? null, situacao: situacaoNova, codigo: r.data.codigo,
+        },
+      });
+      resultado = { acao: "criado", saida, ...r.data, tipo: reg.tipo, ingresso: ingresso || null, situacao: situacaoNova, etapa: etapaDestino?.nome, etapa_ignorada: etapaIgnorada || undefined, email_ja_existia_com_outro_nome: emailJaExistiaComOutroNome || undefined, pagamento, valor_pago: reg.valor_pago ?? null, valor_origem: valorInfo.caminho || null };
     }
 
     await logar(200, true, undefined, resultado);
