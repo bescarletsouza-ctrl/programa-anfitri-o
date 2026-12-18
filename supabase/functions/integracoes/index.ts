@@ -3,7 +3,7 @@
 // Recebe um gatilho do admin ({evento_id, gatilho, dados}) e dispara para todas
 // as integrações ativas do evento que assinam esse gatilho:
 //   - webhook_saida: POST JSON na url (assinado com HMAC se houver segredo)
-//   - conector: formata e envia para a plataforma (ActiveCampaign, Z-API...)
+//   - conector: formata e envia para a plataforma (ActiveCampaign, Z-API, Cademí...)
 // Cada tentativa é registrada em webhook_entregas.
 //
 // Também atende {evento_id, integracao_id, teste:true} para enviar um payload
@@ -59,6 +59,26 @@ function montar(intg: Record<string, unknown>, gatilho: string, dados: Record<st
       url: `https://api.z-api.io/instances/${inst}/token/${tok}/send-text`,
       init: { method: "POST", headers, body: JSON.stringify({ phone: fone, message: msg }) },
     };
+  }
+
+  // Cademí (área de membros): o "postback personalizado" da entrega recebe uma venda aprovada e libera o acesso do aluno.
+  // O produto vai em produto_id (o "ID do Produto" cadastrado na entrega) e o token valida a chamada.
+  // "codigo" identifica a venda: usamos o id da pessoa, então reenviar a mesma pessoa não duplica nada.
+  if (intg.tipo === "conector" && prov === "cademi") {
+    const url = String(intg.url || "");
+    const p = dados.participante as Record<string, string> | undefined;
+    if (!url || !cfg.token || !cfg.produto_id || !p?.email) return null;
+    const corpo = {
+      token: cfg.token,
+      codigo: "we-" + String(dados.participante_id || p.email),
+      status: "aprovado",
+      produto_id: cfg.produto_id,
+      produto_nome: cfg.produto_nome || GET(dados, "evento_nome"),
+      cliente_nome: p.nome || p.email,
+      cliente_email: p.email,
+      cliente_celular: p.telefone || "",
+    };
+    return { url, init: { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(corpo) } };
   }
 
   // webhook_saida / conector genérico → POST JSON na url
@@ -132,7 +152,12 @@ async function entregar(sb: ReturnType<typeof createClient>, intg: Record<string
       reg.ok = r.ok; reg.status = r.status; if (!r.ok) reg.erro = r.erro;
     } else {
       const m = montar(intg, gatilho, dados);
-      if (!m) { reg.ok = false; reg.erro = "Configuração incompleta."; }
+      if (!m) {
+        reg.ok = false;
+        reg.erro = String(intg.provedor) === "cademi"
+          ? "Faltou algo para enviar à Cademí: endereço, token, ID do produto ou o e-mail da pessoa."
+          : "Configuração incompleta.";
+      }
       else {
         const init = m.init as RequestInit & { headers: Record<string, string> };
         if (intg.segredo && init.body) init.headers["X-WeEvents-Signature"] = "sha256=" + await hmac(String(intg.segredo), String(init.body));
@@ -142,7 +167,8 @@ async function entregar(sb: ReturnType<typeof createClient>, intg: Record<string
         clearTimeout(t);
         reg.status = r.status;
         reg.ok = r.ok;
-        if (!r.ok) reg.erro = (await r.text().catch(() => "")).slice(0, 500);
+        // Cademí: guarda a resposta também quando dá certo (o 200 sozinho não prova que liberou o acesso)
+        if (!r.ok || String(intg.provedor) === "cademi") reg.erro = (await r.text().catch(() => "")).slice(0, 500) || undefined;
       }
     }
   } catch (e) {
@@ -167,13 +193,20 @@ Deno.serve(async (req) => {
     const jwt = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "");
     if (!jwt) return json({ erro: "Não autorizado." }, 401);
     const supaUrl = Deno.env.get("SUPABASE_URL")!;
-    const asUser = createClient(supaUrl, Deno.env.get("SUPABASE_ANON_KEY")!, {
-      global: { headers: { Authorization: `Bearer ${jwt}` } },
-    });
-    const { data: evVisivel } = await asUser.from("eventos").select("id").eq("id", evento_id).maybeSingle();
-    if (!evVisivel) return json({ erro: "Não autorizado." }, 401);
+    const chaveServico = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+    // Chamada de dentro do próprio servidor (ex.: a função webhook-in avisando que entrou gente nova): vem com a chave de
+    // serviço do projeto, que só as funções dele têm — vale sem passar pelo acesso do usuário.
+    let autorizado = !!chaveServico && jwt === chaveServico;
+    if (!autorizado) {
+      const asUser = createClient(supaUrl, Deno.env.get("SUPABASE_ANON_KEY")!, {
+        global: { headers: { Authorization: `Bearer ${jwt}` } },
+      });
+      const { data: evVisivel } = await asUser.from("eventos").select("id").eq("id", evento_id).maybeSingle();
+      autorizado = !!evVisivel;
+    }
+    if (!autorizado) return json({ erro: "Não autorizado." }, 401);
 
-    const sb = createClient(supaUrl, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    const sb = createClient(supaUrl, chaveServico);
 
     const { data: ev } = await sb.from("eventos").select("nome").eq("id", evento_id).maybeSingle();
     const ctx = { ...(dados || {}), evento_nome: ev?.nome || "" };

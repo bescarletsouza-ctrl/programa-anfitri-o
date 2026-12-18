@@ -52,6 +52,17 @@ const CONECTORES = {
         ex: "Novo em {evento}: {nome} ({gatilho})" },
     ],
   },
+  cademi: {
+    nome: "Cademí (área de membros)",
+    desc: "Quando alguém é criado aqui, manda nome e e-mail para a Cademí liberar o acesso do produto (postback personalizado da entrega).",
+    gatilhosPadrao: ["participante.criado"],
+    campos: [
+      { k: "_url", rotulo: "URL de Postback da entrega", ex: "https://suaescola.cademi.com.br/api/postback/custom", req: true },
+      { k: "token", rotulo: "Token da entrega", tipo: "password", req: true },
+      { k: "produto_id", rotulo: "ID do Produto (o da entrega)", ex: "AplicacaoAprovada — igual ao cadastrado na entrega, com as mesmas maiúsculas", req: true },
+      { k: "produto_nome", rotulo: "Nome do produto (opcional)", ex: "Se vazio, vai o nome do evento" },
+    ],
+  },
   generico: {
     nome: "HTTP genérico", desc: "POST em JSON numa URL — igual a um webhook de saída, agrupado aqui.",
     campos: [{ k: "_url", rotulo: "URL", ex: "https://…", req: true }],
@@ -253,12 +264,13 @@ function modalConector(prov, row) {
       <div class="campo"><span>Disparar em</span>
         <div class="integ-checks">
           ${GATILHOS.map((g) => `<label><input type="checkbox" name="gatilhos" value="${g.valor}"
-            ${!row || !row.eventos?.length || row.eventos.includes(g.valor) ? "checked" : ""} /> ${esc(g.rotulo)}</label>`).join("")}
+            ${(row ? (!row.eventos?.length || row.eventos.includes(g.valor)) : (meta.gatilhosPadrao ? meta.gatilhosPadrao.includes(g.valor) : true)) ? "checked" : ""} /> ${esc(g.rotulo)}</label>`).join("")}
         </div>
       </div>`,
     onConfirmar: async (form) => {
       const fd = new FormData(form);
       const gatilhos = fd.getAll("gatilhos");
+      if (prov === "cademi" && !gatilhos.length) throw new Error("Marque ao menos um gatilho (por padrão, \"Participante criado\").");
       const config = {};
       let url = null;
       meta.campos.forEach((f) => {
