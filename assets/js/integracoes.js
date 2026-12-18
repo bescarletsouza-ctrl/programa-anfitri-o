@@ -54,13 +54,13 @@ const CONECTORES = {
   },
   cademi: {
     nome: "Cademí (área de membros)",
-    desc: "Quando alguém é criado aqui, manda nome e e-mail para a Cademí liberar o acesso do produto (postback personalizado da entrega).",
+    desc: "Quando alguém é criado aqui, cria o aluno na Cademí (ou acha quem já existe pelo e-mail) e o matricula na entrega, liberando o acesso. Usa a API da Cademí.",
     gatilhosPadrao: ["participante.criado"],
     campos: [
-      { k: "_url", rotulo: "URL de Postback da entrega", ex: "https://suaescola.cademi.com.br/api/postback/custom", req: true },
-      { k: "token", rotulo: "Token da entrega (só se a entrega tiver)", tipo: "password" },
-      { k: "produto_id", rotulo: "ID do Produto (o da entrega)", ex: "AplicacaoAprovada — igual ao cadastrado na entrega, com as mesmas maiúsculas", req: true },
-      { k: "produto_nome", rotulo: "Nome do produto (opcional)", ex: "Se vazio, vai o nome do evento" },
+      { k: "api_key", rotulo: "Chave de API da Cademí", tipo: "password", req: true,
+        ex: "ck_live_… (permissões: users.create, users.read, enrollments.create)" },
+      { k: "delivery_id", rotulo: "ID da entrega", req: true, ex: "279137 (o número que aparece na lista de Entregas, ao lado do #)" },
+      { k: "enviar_acesso", rotulo: "Enviar o e-mail de acesso ao aluno? (sim / não)", ex: "sim — vazio vale sim" },
     ],
   },
   generico: {
